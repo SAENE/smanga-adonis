@@ -431,7 +431,7 @@ export async function claimNextJob(input: ClaimInput): Promise<QueueJobRecord | 
   return null
 }
 
-function runningAttempt(job: QueueJobAttempt) {
+export function runningAttempt(job: QueueJobAttempt) {
   return {
     id: job.id,
     status: 'running',

@@ -207,6 +207,7 @@ router.delete('/media/:mediaId', [MediaController, 'destroy'])
 router.delete('/media/:mediaIds/batch', [MediaController, 'destroy_batch'])
 router.put('/media-cover/:mediaId', [MediaController, 'poster'])
 router.put('/media/:mediaId/scan', [MediaController, 'scan'])
+router.post('/media/:mediaId/reload-meta', [MediaController, 'reload_meta'])
 
 // 存储根
 router.get('/storage-root', [StorageRootsController, 'index'])
@@ -229,6 +230,7 @@ router.delete('/path/:pathId', [PathsController, 'destroy'])
 router.delete('/path/:pathIds/batch', [PathsController, 'destroy_batch'])
 router.put('/path/scan/:pathId', [PathsController, 'scan'])
 router.put('/path/:pathId/rescan', [PathsController, 're_scan'])
+router.post('/path/:pathId/reload-meta', [PathsController, 'reload_meta'])
 
 // 标签
 router.get('/tag', [TagsController, 'index'])

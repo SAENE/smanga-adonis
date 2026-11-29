@@ -3,6 +3,8 @@ import prisma from '#start/prisma'
 import { mediaAvailability } from '#services/library_availability_service'
 import { TaskPriority } from '#type/index'
 import { addTask } from '#services/queue_service'
+import { enqueueScopedMetadataRefresh } from '#services/batch_manga_metadata_service'
+import { activePath } from '#services/library_visibility'
 import { deleteFileRequested } from '#services/physical_delete_service'
 import {
   hideLibraryContainer,
@@ -196,10 +198,11 @@ export default class MediaController {
 
     const { mediaId } = await idParamMediaValidator.validate(params)
     const paths = await prisma.path.findMany({
-      where: { mediaId, deleteFlag: 0, media: { deleteFlag: 0 } },
+      where: { mediaId, ...activePath },
     })
 
     const scanRunIds: number[] = []
+    let submitted = 0
     for (const p of paths) {
       const scanRun = await this.reportService.createRun({
         runType: 'media',
@@ -219,9 +222,32 @@ export default class MediaController {
 
       if (!task) {
         await this.reportService.finishFailed(scanRun.scanRunId, '路径正在被扫描，任务未重复提交')
+      } else {
+        submitted++
       }
     }
 
-    return response.json({ code: 200, message: '已加入扫描队列', data: { scanRunIds } })
+    const message = !paths.length
+      ? '该媒体库没有在用路径'
+      : !submitted ? '该媒体库的路径已有扫描任务，未重复提交' : `已提交 ${submitted} 条路径的扫描任务`
+    return response.json({ code: 200, message, data: { scanRunIds } })
+  }
+
+  public async reload_meta({ params, request, response }: HttpContext) {
+    if ((request as any).user?.role !== 'admin') {
+      return response.status(403).json({ code: 403, message: '无权限' })
+    }
+    const { mediaId } = await idParamMediaValidator.validate(params)
+    const record = await prisma.media.findUnique({ where: { mediaId, deleteFlag: 0 }, select: { mediaId: true } })
+    if (!record) return response.status(404).json({ code: 404, message: '媒体库不存在或已停用' })
+
+    const task = await enqueueScopedMetadataRefresh({ mediaId })
+    if (!task) return response.json({ code: 200, message: '该媒体库已有元数据刷新任务，未重复提交' })
+
+    return response.status(202).json({
+      code: 202,
+      message: '媒体库元数据刷新已加入队列，可在任务管理查看',
+      data: { mediaId, taskId: task.id },
+    })
   }
 }

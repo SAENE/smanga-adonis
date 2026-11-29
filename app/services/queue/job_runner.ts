@@ -8,6 +8,7 @@ import { deleteLibraryFile } from '../library_file_cleanup.js'
 import CopyPosterJob from '../copy_poster_job.js'
 import CreateMediaPosterJob from '../create_media_poster_job.js'
 import ReloadMangaMetaJob from '../reload_manga_meta_job.js'
+import { expandScopedMetadataRefresh } from '../batch_manga_metadata_service.js'
 import SyncMediaJob from '../sync_media_job.js'
 import SyncMangaJob from '../sync_manga_job.js'
 import SyncChapterJob from '../sync_chapter_job.js'
@@ -66,6 +67,13 @@ export async function runJobCommand(command: string, args: any, attempt?: QueueJ
     case 'reloadMangaMeta':
       await new ReloadMangaMetaJob(args).run()
       break
+    case 'reloadPathMeta':
+    case 'reloadMediaMeta': {
+      if (!attempt) throw new Error('批量元数据刷新必须从任务队列执行')
+      const scope = command === 'reloadPathMeta' ? { pathId: args.pathId } : { mediaId: args.mediaId }
+      await expandScopedMetadataRefresh(scope, attempt, args.afterMangaId)
+      break
+    }
     case 'clearCompressCache':
       await new ClearCompressJob().run()
       break

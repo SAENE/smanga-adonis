@@ -2,6 +2,8 @@ import type { HttpContext } from '@adonisjs/core/http'
 import prisma from '#start/prisma'
 import { TaskPriority } from '#type/index'
 import { addTask } from '#services/queue_service'
+import { enqueueScopedMetadataRefresh } from '#services/batch_manga_metadata_service'
+import { activePath } from '#services/library_visibility'
 import { deleteFileRequested } from '#services/physical_delete_service'
 import { hideLibraryContainer, restoreLibraryContainer, submitLibraryDeletion } from '#services/library_delete_service'
 import { create_scan_cron } from '#services/cron_service'
@@ -390,6 +392,24 @@ export default class PathsController {
       code: 200,
       message: task ? '扫描任务已提交' : '路径正在被扫描，未重复提交',
       data: { pathId, scanRunId: scanRun.scanRunId },
+    })
+  }
+
+  public async reload_meta({ params, request, response }: HttpContext) {
+    if ((request as any).user?.role !== 'admin') {
+      return response.status(403).json({ code: 403, message: '无权限' })
+    }
+    const { pathId } = await idParamPathValidator.validate(params)
+    const record = await prisma.path.findUnique({ where: { pathId, ...activePath }, select: { pathId: true } })
+    if (!record) return response.status(404).json({ code: 404, message: '路径不存在或已停用' })
+
+    const task = await enqueueScopedMetadataRefresh({ pathId })
+    if (!task) return response.json({ code: 200, message: '该路径已有元数据刷新任务，未重复提交' })
+
+    return response.status(202).json({
+      code: 202,
+      message: '已加入元数据刷新队列，可在任务管理查看',
+      data: { pathId, taskId: task.id },
     })
   }
 
