@@ -187,6 +187,7 @@ router.delete('/task/:taskIds/batch', [TasksController, 'destroy_batch'])
 
 // 系统工具
 router.post('/system-tools/directory-migration/check', [SystemToolsController, 'checkDirectoryMigration'])
+router.get('/system-tools/directory-migration/recent', [SystemToolsController, 'recentDirectoryMigrations'])
 router.post('/system-tools/directory-migration/target', [SystemToolsController, 'createDirectoryMigrationTarget'])
 router.post('/system-tools/directory-migration', [SystemToolsController, 'createDirectoryMigration'])
 

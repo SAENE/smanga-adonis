@@ -1,12 +1,12 @@
 import type { HttpContext } from '@adonisjs/core/http'
 import { promises as fs } from 'fs'
 import { join } from 'path'
-import { path_config, get_config, sql_parse_json } from '#utils/index'
+import { path_config, get_config } from '#utils/index'
 import { create_scan_cron } from '#services/cron_service'
-import prisma from '#start/prisma'
 import p2pIdentityService from '#services/p2p/p2p_identity_service'
 import p2pHeartbeatService from '#services/p2p/p2p_heartbeat_service'
 import { setConfigValidator, userConfigValidator } from '#validators/config'
+import { hideDirectoryMigrationRecents, saveUserPreferences } from '#services/user_config_service'
 
 /**
  * 将各种语义的真假值统一为布尔型(P2P 配置字段更习惯 true/false)
@@ -440,14 +440,8 @@ export default class ConfigsController {
     const { userConfig } = await userConfigValidator.validate(request.all())
 
     try {
-      const user = await prisma.user.update({
-        where: { userId },
-        data: {
-          // @ts-ignore
-          userConfig: sql_parse_json(userConfig),
-        },
-      })
-      return response.json({ code: 200, message: '更新成功', data: user })
+      const user = await saveUserPreferences(userId, userConfig)
+      return response.json({ code: 200, message: '更新成功', data: hideDirectoryMigrationRecents(user) })
     } catch (_error) {
       return response.status(404).json({ code: 404, message: '更新失败，用户不存在' })
     }

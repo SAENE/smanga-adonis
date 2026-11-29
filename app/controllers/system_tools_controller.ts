@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import type { HttpContext } from '@adonisjs/core/http'
 import { addTask } from '#services/queue_service'
 import { checkDirectoryMigrationPaths, createMigrationTarget } from '#services/directory_migration_service'
+import { listRecentDirectoryMigrations, rememberDirectoryMigration } from '#services/user_config_service'
 import { createMigrationTargetValidator, directoryMigrationValidator } from '#validators/directory_migration'
 import { TaskPriority } from '#type/index'
 
@@ -17,6 +18,12 @@ export default class SystemToolsController {
     const data = await directoryMigrationValidator.validate(request.all())
     const result = await checkDirectoryMigrationPaths(data)
     return response.json({ code: 200, message: '', data: result })
+  }
+
+  async recentDirectoryMigrations({ request, response }: HttpContext) {
+    if (!this.checkAdmin(request, response)) return
+    const paths = await listRecentDirectoryMigrations((request as any).userId)
+    return response.json({ code: 200, data: paths })
   }
 
   async createDirectoryMigrationTarget({ request, response }: HttpContext) {
@@ -55,10 +62,18 @@ export default class SystemToolsController {
     if (!job) {
       return response.status(409).json({ code: 409, message: '已有相同或目录冲突的迁移任务在队列中' })
     }
+
+    // The job has already been accepted. A history write failure must not turn it into a failed submission.
+    const recentPaths = await rememberDirectoryMigration(
+      (request as any).userId, check.source.resolvedPath, check.target.resolvedPath
+    ).catch((error) => {
+      console.error('保存最近迁移路径失败', error)
+      return null
+    })
     return response.status(202).json({
       code: 200,
       message: '漫画迁移任务已加入队列',
-      data: { jobId: job.id, check },
+      data: { jobId: job.id, check, recentPaths },
     })
   }
 }

@@ -2,6 +2,7 @@ import type { HttpContext } from '@adonisjs/core/http'
 import prisma from '#start/prisma'
 import md5 from '../utils/md5.js'
 import { sql_parse_json, is_img, path_avatars } from '#utils/index'
+import { hideDirectoryMigrationRecents, saveUserPreferences } from '#services/user_config_service'
 import path from 'path'
 import fs from 'fs'
 import {
@@ -49,7 +50,7 @@ export default class UsersController {
       message: '',
       list: list.map((item: any) => {
         item.mediaPermissons = item.mediaPermissons.map((item: any) => item.mediaId)
-        return item
+        return hideDirectoryMigrationRecents(item)
       }),
       count,
     })
@@ -60,7 +61,7 @@ export default class UsersController {
 
     const { userId } = await idParamUserValidator.validate(params)
     const user = await prisma.user.findUnique({ where: { userId } })
-    return response.json({ code: 200, message: '', data: user })
+    return response.json({ code: 200, message: '', data: user && hideDirectoryMigrationRecents(user) })
   }
 
   public async create({ request, response }: HttpContext) {
@@ -99,16 +100,10 @@ export default class UsersController {
     const { userId } = await idParamUserValidator.validate(params)
     const { userName, passWord, userConfig, mediaLimit, role, mediaPermit } =
       await updateUserValidator.validate(request.all())
-    const user = await prisma.user.update({
-      where: { userId },
-      data: {
-        userName,
-        ...(passWord && { passWord: md5(passWord) }),
-        userConfig: sql_parse_json(userConfig) as any,
-        role,
-        mediaPermit,
-      },
-    })
+    const data = { userName, ...(passWord && { passWord: md5(passWord) }), role, mediaPermit }
+    const user = userConfig === undefined
+      ? await prisma.user.update({ where: { userId }, data })
+      : await saveUserPreferences(userId, userConfig, data)
 
     // 更新失败报错
     if (!user) {
@@ -137,7 +132,7 @@ export default class UsersController {
       }
     }
 
-    return response.json({ code: 200, message: '更新成功', data: user })
+    return response.json({ code: 200, message: '更新成功', data: hideDirectoryMigrationRecents(user) })
   }
 
   public async destroy({ params, request, response }: HttpContext) {
@@ -161,7 +156,7 @@ export default class UsersController {
         return await prisma.user.delete({ where: { userId } })
       })
 
-      return response.json({ code: 200, message: '删除成功', data: user })
+      return response.json({ code: 200, message: '删除成功', data: hideDirectoryMigrationRecents(user) })
     } catch (error) {
       console.error('删除用户失败:', error)
       return response.status(500).json({ code: 500, message: '删除用户失败，请检查用户是否存在或有其他关联记录' })
@@ -176,7 +171,7 @@ export default class UsersController {
       return response.status(404).json({ code: 404, message: '获取用户信息错误' })
     }
 
-    const config = sql_parse_json(user?.userConfig || {})
+    const config = sql_parse_json(hideDirectoryMigrationRecents(user).userConfig || {})
     return response.json({ code: 200, message: '', data: config })
   }
 
