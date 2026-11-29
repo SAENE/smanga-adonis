@@ -11,7 +11,7 @@ import {
   is_directory,
   extensions,
   metaImgKeys,
-  path_meta,
+  find_smanga_meta_folder,
 } from '#utils/index'
 import { addTask } from './queue_service.js'
 import { TaskPriority } from '#type/index'
@@ -21,19 +21,17 @@ import { Un7z } from '#utils/un7z'
 import { metaKeyType } from '../type/index.js'
 import { comicinfo_transform } from '#utils/meta'
 import { LibraryPathContext, libraryPathContextForPathId } from './library_path_service.js'
+import { activeManga } from './library_visibility.js'
 
 export default class ReloadMangaMetaJob {
   private mangaId: number
   private mangaRecord: any
-  private mediaRecord: any
   private chapterRecord: any
   private cachePath: string = ''
   private meta: any
   private tagColor // 默认标签颜色
   private isCloudMedia: boolean = false
   private smangaMetaFolder: string = ''
-  private hasDataMeta: boolean = false
-  private alreadyExistManga: boolean = false
   private libraryPath = new LibraryPathContext()
   constructor({ mangaId }: { mangaId: number }) {
     this.mangaId = mangaId
@@ -44,7 +42,7 @@ export default class ReloadMangaMetaJob {
   async run() {
     this.cachePath = path_cache()
     this.mangaRecord = await prisma.manga
-      .findUnique({ where: { mangaId: this.mangaId } })
+      .findUnique({ where: { mangaId: this.mangaId, ...activeManga } })
       .catch(async (error) => {
         await error_log(
           '[manga scan]',
@@ -55,14 +53,12 @@ export default class ReloadMangaMetaJob {
 
     if (!this.mangaRecord) {
       return
-    } else {
-      this.alreadyExistManga = true
     }
 
     this.libraryPath = await libraryPathContextForPathId(this.mangaRecord.pathId)
     this.mangaRecord.mangaPath = this.libraryPath.resolveDataPath(this.mangaRecord.mangaPath)
 
-    this.mediaRecord = await prisma.media
+    const media = await prisma.media
       .findUnique({ where: { mediaId: this.mangaRecord.mediaId } })
       .catch(async (error) => {
         await error_log(
@@ -72,10 +68,11 @@ export default class ReloadMangaMetaJob {
         return null
       })
 
-    this.isCloudMedia = this.mediaRecord.isCloudMedia
+    if (!media) throw new Error(`媒体库不存在: ${this.mangaRecord.mediaId}`)
+    this.isCloudMedia = Boolean(media.isCloudMedia)
 
     // 检查漫画是否有 smanga 元数据文件夹
-    this.smangaMetaFolder = this.smanga_meta_folder()
+    this.smangaMetaFolder = find_smanga_meta_folder(this.mangaRecord.mangaPath)
 
     // 扫描漫画元数据
     await this.meta_scan()
@@ -105,16 +102,10 @@ export default class ReloadMangaMetaJob {
    * @returns
    */
   async meta_scan() {
-    // 云盘库必须扫描既有缓存元数据 否则不执行
-    if (this.alreadyExistManga && this.isCloudMedia && !this.hasDataMeta) return false
-
     // 没有元数据文件
     if (!this.smangaMetaFolder) return false
 
     const dirMeta = this.smangaMetaFolder
-
-    // 删除原有的元数据
-    await this.clear_manga_meta()
 
     const infoFile = path.join(dirMeta, 'info.json')
     const metaFile = path.join(dirMeta, 'meta.json')
@@ -129,9 +120,11 @@ export default class ReloadMangaMetaJob {
     if (fs.existsSync(targetMetaFile)) {
       const rawData = fs.readFileSync(targetMetaFile, 'utf-8')
       const info = JSON.parse(rawData)
+      // 读到有效的元数据后再替换旧记录。
+      const keys = Object.keys(info)
+      await this.clear_manga_meta()
       this.meta = info
       // 一般性元数据
-      const keys = Object.keys(info)
       for (let index = 0; index < keys.length; index++) {
         const key = keys[index]
         const value = info[key]
@@ -253,7 +246,7 @@ export default class ReloadMangaMetaJob {
     // 如果是网盘库 简化封面检索逻辑
     if (this.isCloudMedia) {
       // 元数据封面
-      const metaMangaCover = path.join(this.smangaMetaFolder, 'cover.jpg')
+      const metaMangaCover = this.smangaMetaFolder && path.join(this.smangaMetaFolder, 'cover.jpg')
       // 同级别目录封面
       const sidePoster = dirOutExt + '.jpg'
       // 漫画文件夹内部封面
@@ -391,13 +384,7 @@ export default class ReloadMangaMetaJob {
     const dirOutExt = dir.replace(/(.cbr|.cbz|.zip|.7z|.epub|.rar|.pdf)$/i, '')
 
     if (this.isCloudMedia) {
-      const metaChapterCover = path.join(
-        '/data/meta',
-        this.mediaRecord?.mediaName || '',
-        this.mangaRecord.mangaName,
-        this.chapterRecord.chapterName + '.jpg'
-      )
-      const metaChapterCover2 = path.join(this.smangaMetaFolder, 'chapter-cover.jpg')
+      const metaChapterCover = this.smangaMetaFolder && path.join(this.smangaMetaFolder, 'chapter-cover.jpg')
       // 同级别目录封面
       const sidePoster = dirOutExt + '.jpg'
       // 漫画文件夹内部封面
@@ -405,8 +392,6 @@ export default class ReloadMangaMetaJob {
 
       if (fs.existsSync(metaChapterCover)) {
         sourcePoster = metaChapterCover
-      } else if (fs.existsSync(metaChapterCover2)) {
-        sourcePoster = metaChapterCover2
       } else if (fs.existsSync(sidePoster)) {
         sourcePoster = sidePoster
       } else if (fs.existsSync(picPath)) {
@@ -618,43 +603,6 @@ export default class ReloadMangaMetaJob {
           })
       }
     }
-  }
-
-  /**
-   * 检查漫画是否有 smanga 元数据文件夹
-   * @returns
-   */
-  smanga_meta_folder() {
-    const dirOutExt = this.mangaRecord.mangaPath.replace(
-      /(.cbr|.cbz|.zip|.7z|.epub|.rar|.pdf)$/i,
-      ''
-    )
-    const baseName = path.basename(dirOutExt)
-    const metaDir = path_meta()
-
-    const dataMeta = path.join(
-      metaDir,
-      this.mangaRecord?.mediaName || '',
-      baseName + '-smanga-info'
-    )
-    if (fs.existsSync(dataMeta)) {
-      this.hasDataMeta = true
-      return dataMeta
-    }
-
-    // 检查隐藏文件夹
-    const hiddenFolder = path.join(this.mangaRecord.mangaPath, '.smanga')
-    if (fs.existsSync(hiddenFolder)) {
-      return hiddenFolder
-    }
-
-    // 检查 smanga-info 文件夹
-    const dirMeta = dirOutExt + '-smanga-info'
-    if (fs.existsSync(dirMeta)) {
-      return dirMeta
-    }
-
-    return ''
   }
 
   /**

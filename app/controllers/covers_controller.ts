@@ -8,7 +8,6 @@ import {
   is_img,
   path_cache,
   path_compress,
-  path_meta,
   path_poster,
 } from '#utils/index'
 import { image_mime } from '#utils/opds'
@@ -124,7 +123,7 @@ export async function serveCover(
   try {
     if (stored && !is_img(stored)) return missing()
     if (stored && path.isAbsolute(stored)) {
-      const managed = [path_poster(), path_meta(), path_cache()].find((root) =>
+      const managed = [path_poster(), path_cache()].find((root) =>
         isWithinLibraryDirectory(root, stored)
       )
       if (managed)

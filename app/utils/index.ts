@@ -75,16 +75,6 @@ export function get_env() {
   return process.env.NODE_ENV
 }
 
-export function path_meta(): string {
-  if (platform === 'win32' || platform === 'darwin') {
-    return path.join(rootDir, 'data', 'meta')
-  } else if (platform === 'linux') {
-    return '/data/meta'
-  } else {
-    return '/data/meta'
-  }
-}
-
 export function path_poster(): string {
   if (platform === 'win32' || platform === 'darwin') {
     return path.join(rootDir, 'data', 'poster')
@@ -348,6 +338,14 @@ export function is_directory(filePath: string) {
     // console.error('Error:', err)
     return false
   }
+}
+
+export function find_smanga_meta_folder(mangaPath: string): string {
+  const hidden = path.join(mangaPath, '.smanga')
+  if (is_directory(hidden)) return hidden
+
+  const sidecar = mangaPath.replace(/\.(cbr|cbz|zip|7z|epub|rar|pdf)$/i, '') + '-smanga-info'
+  return is_directory(sidecar) ? sidecar : ''
 }
 
 export const extensions = ['.png', '.PNG', '.jpg', '.jpeg', '.JPG', '.webp', '.WEBP']

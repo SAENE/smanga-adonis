@@ -7,6 +7,7 @@ import { deleteFileRequested } from '#services/physical_delete_service'
 import { submitLibraryDeletion } from '#services/library_delete_service'
 import { BatchTagsError, batchMangaTags } from '#services/batch_manga_tags_service'
 import ReloadMangaMetaJob from '#services/reload_manga_meta_job'
+import { queueBatchMetadataRefresh } from '#services/batch_manga_metadata_service'
 import { resolveLibraryFileRecord, resolveLibraryFiles } from '#services/library_file_response'
 import { resolveReadableSource } from '#services/library_availability_service'
 import {
@@ -25,6 +26,7 @@ import {
   updateMangaValidator,
   batchIdsMangaValidator,
   batchTagsMangaValidator,
+  batchReloadMetaValidator,
   editMetaMangaValidator,
   addTagsMangaValidator,
 } from '#validators/manga'
@@ -432,6 +434,15 @@ export default class MangaController {
     const res = await new ReloadMangaMetaJob({ mangaId }).run()
 
     return response.json({ code: 200, message: '元数据更新成功', data: res })
+  }
+
+  public async queue_reload_meta({ request, response }: HttpContext) {
+    if ((request as any).user?.role !== 'admin') {
+      return response.status(403).json({ code: 403, message: '无权限' })
+    }
+    const { ids } = await batchReloadMetaValidator.validate(request.all())
+    const data = await queueBatchMetadataRefresh(ids)
+    return response.status(202).json({ code: 202, data })
   }
 
   public async add_tags({ params, request, response }: HttpContext) {

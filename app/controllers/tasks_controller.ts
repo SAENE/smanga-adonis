@@ -19,7 +19,7 @@ export default class TasksController {
     if (!(await this.checkAdmin(request, response))) return
 
     const list = await scanQueue.getJobs(['active', 'waiting'])
-    return response.json({ code: 200, message: '', list, count: list.length })
+    return response.json({ code: 200, message: '', list, count: list.length, canClearWaiting: true })
   }
 
   async show({ params, request, response }: HttpContext) {
@@ -68,7 +68,7 @@ export default class TasksController {
   async destroy_all({ request, response }: HttpContext) {
     if (!(await this.checkAdmin(request, response))) return
 
-    const count = await cleanJobs()
+    const count = await cleanJobs(['waiting'])
     const message = count > 0 ? `已清空 ${count} 个待执行任务` : '没有可清空的待执行任务'
     return response.json({ code: 200, message, count })
   }

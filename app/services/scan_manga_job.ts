@@ -12,7 +12,7 @@ import {
   is_directory,
   extensions,
   metaImgKeys,
-  path_meta,
+  find_smanga_meta_folder,
 } from '#utils/index'
 import { S } from '../utils/convertText.js'
 import { extract_cover, extract_metadata } from '#utils/unzip'
@@ -53,7 +53,6 @@ export default class ScanMangaJob {
   private tagColor: string
   private isCloudMedia: boolean = false
   private smangaMetaFolder: string = ''
-  private hasDataMeta: boolean = false
   private alreadyExistManga: boolean = false
   private shouldSmangaMetaUpdate: boolean = true
   private shouldChapterUpdate: boolean = true
@@ -362,7 +361,7 @@ export default class ScanMangaJob {
     this.cachePath = path_cache()
 
     // 检查漫画是否有 smanga 元数据文件夹
-    this.smangaMetaFolder = this.smanga_meta_folder()
+    this.smangaMetaFolder = find_smanga_meta_folder(this.mangaPath)
 
     // 更新路径扫描时间
     if (!this.scanState) {
@@ -701,9 +700,6 @@ export default class ScanMangaJob {
     if (this.preferred_manga_metadata_source() !== 'smanga') return false
     if (this.alreadyExistManga && !this.metadata_config().overwriteExisting) return false
 
-    // 云盘库必须扫描既有缓存元数据 否则不执行
-    if (this.alreadyExistManga && this.isCloudMedia && !this.hasDataMeta) return false
-
     // 没有元数据文件
     if (!this.smangaMetaFolder) return false
 
@@ -813,51 +809,6 @@ export default class ScanMangaJob {
         })
       }
     }
-  }
-
-  /**
-   * 检查漫画是否有 smanga 元数据文件夹
-   * @returns
-   */
-  smanga_meta_folder() {
-    const dirOutExt = this.mangaPath.replace(/(.cbr|.cbz|.zip|.7z|.epub|.rar|.pdf)$/i, '')
-    const baseName = path.basename(dirOutExt)
-    const metaDir = path_meta()
-
-    const dataMetaHidden = path.join(
-      metaDir,
-      this.mediaRecord?.mediaName || '',
-      baseName,
-      '.smanga'
-    )
-    if (fs.existsSync(dataMetaHidden)) {
-      this.hasDataMeta = true
-      return dataMetaHidden
-    }
-
-    const dataMeta = path.join(
-      metaDir,
-      this.mediaRecord?.mediaName || '',
-      baseName + '-smanga-info'
-    )
-    if (fs.existsSync(dataMeta)) {
-      this.hasDataMeta = true
-      return dataMeta
-    }
-
-    // 检查隐藏文件夹
-    const hiddenFolder = path.join(this.mangaPath, '.smanga')
-    if (fs.existsSync(hiddenFolder)) {
-      return hiddenFolder
-    }
-
-    // 检查 smanga-info 文件夹
-    const dirMeta = dirOutExt + '-smanga-info'
-    if (fs.existsSync(dirMeta)) {
-      return dirMeta
-    }
-
-    return ''
   }
 
   /**
@@ -1083,13 +1034,7 @@ export default class ScanMangaJob {
     const dirOutExt = dir.replace(/(.cbr|.cbz|.zip|.7z|.epub|.rar|.pdf)$/i, '')
 
     if (this.isCloudMedia) {
-      const metaChapterCover = path.join(
-        '/data/meta',
-        this.mediaRecord?.mediaName || '',
-        this.mangaName,
-        this.chapterRecord.chapterName + '.jpg'
-      )
-      const metaChapterCover2 = path.join(this.smangaMetaFolder, 'chapter-cover.jpg')
+      const metaChapterCover = this.smangaMetaFolder && path.join(this.smangaMetaFolder, 'chapter-cover.jpg')
       // 同级别目录封面
       const sidePoster = dirOutExt + '.jpg'
       // 漫画文件夹内部封面
@@ -1097,8 +1042,6 @@ export default class ScanMangaJob {
 
       if (fs.existsSync(metaChapterCover)) {
         sourcePoster = metaChapterCover
-      } else if (fs.existsSync(metaChapterCover2)) {
-        sourcePoster = metaChapterCover2
       } else if (fs.existsSync(sidePoster)) {
         sourcePoster = sidePoster
       } else if (fs.existsSync(picPath)) {
@@ -1203,7 +1146,7 @@ export default class ScanMangaJob {
     // 如果是网盘库 简化封面检索逻辑
     if (this.isCloudMedia) {
       // 元数据封面
-      const metaMangaCover = path.join(this.smangaMetaFolder, 'cover.jpg')
+      const metaMangaCover = this.smangaMetaFolder && path.join(this.smangaMetaFolder, 'cover.jpg')
       // 同级别目录封面
       const sidePoster = dirOutExt + '.jpg'
       // 漫画文件夹内部封面

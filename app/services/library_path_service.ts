@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import prisma from '#start/prisma'
-import { path_cache, path_meta, path_poster } from '#utils/index'
+import { path_cache, path_poster } from '#utils/index'
 
 export type StorageRootLike = {
   storageRootId: number
@@ -116,7 +116,7 @@ export class LibraryPathContext {
   toStoredDataPath(physicalPath: string): string {
     if (!this.rootPath) return physicalPath
     const resolved = path.resolve(physicalPath)
-    if ([path_cache(), path_meta(), path_poster()].some(dir => isWithinLibraryDirectory(dir, resolved))) {
+    if ([path_cache(), path_poster()].some(dir => isWithinLibraryDirectory(dir, resolved))) {
       return resolved
     }
     if (isWithinLibraryDirectory(this.rootPath, resolved)) {

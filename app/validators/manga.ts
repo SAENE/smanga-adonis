@@ -74,6 +74,10 @@ export const batchTagsMangaValidator = vine.compile(
   })
 )
 
+export const batchReloadMetaValidator = vine.compile(
+  vine.object({ ids: batchIdList().minLength(1).maxLength(1000) })
+)
+
 // 编辑元数据
 export const editMetaMangaValidator = vine.compile(
   vine.object({
