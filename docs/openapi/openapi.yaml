@@ -1,0 +1,388 @@
+openapi: 3.1.0
+info:
+  title: Smanga API
+  version: 0.1.0
+  description: 点击页面右上角的 **登录**，即可自动授权漫画、章节图片和海报接口的在线试调。已有 token 也可通过 **Authorize** 填入。
+servers:
+  - url: /
+security:
+  - UserToken: []
+tags:
+  - name: 登录
+  - name: 漫画
+  - name: 章节
+  - name: 图片
+
+paths:
+  /api/login:
+    post:
+      operationId: login
+      tags: [登录]
+      summary: 登录并获取用户 token
+      description: 使用当前 Smanga 实例的账户和密码登录。文档页的 **登录** 按钮会调用此接口，并将返回的 `data.token` 自动填入 `UserToken`。
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [userName, passWord]
+              properties:
+                userName: { type: string, minLength: 1, description: 登录用户名。 }
+                passWord: { type: string, format: password, minLength: 1, description: 登录密码原文。 }
+      responses:
+        '200':
+          description: 登录成功，响应中包含新签发的用户 token。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, message, data]
+                properties:
+                  code: { const: 200 }
+                  message: { type: string }
+                  data:
+                    type: object
+                    required: [userId, userName, token]
+                    properties:
+                      userId: { $ref: '#/components/schemas/PositiveId' }
+                      userName: { type: string }
+                      userRole: { type: [string, 'null'] }
+                      token: { type: string, format: uuid, description: 后续请求的 `token` 请求头值。 }
+        '401':
+          description: 用户不存在或密码错误。
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+
+  /api/manga:
+    get:
+      operationId: listManga
+      tags: [漫画]
+      summary: 查询漫画列表
+      description: 传入 `page` 和 `pageSize` 时按页返回。省略 `page` 时返回不分页的列表，`keyWord` 只在分页时生效。
+      parameters:
+        - name: mediaId
+          in: query
+          description: 按媒体库 ID 筛选。
+          schema: { $ref: '#/components/schemas/PositiveId' }
+        - name: page
+          in: query
+          description: 页码，从 1 开始。
+          schema: { type: integer, minimum: 1 }
+          example: 1
+        - name: pageSize
+          in: query
+          description: 每页条数，分页时和 `page` 一起传入。
+          schema: { type: integer, minimum: 1 }
+          example: 24
+        - name: keyWord
+          in: query
+          description: 分页时按漫画副标题模糊匹配。
+          schema: { type: string }
+        - name: order
+          in: query
+          description: 排序字段可用 `id`、`number`、`name`、`createTime`、`updateTime` 或 `chapterUpdate`。追加 `Desc` 表示降序。
+          schema: { type: string }
+          example: chapterUpdateDesc
+        - name: chapterId
+          in: query
+          description: 兼容参数，仅用于参数校验。
+          schema: { $ref: '#/components/schemas/PositiveId' }
+      responses:
+        '200':
+          description: 漫画列表及匹配总数。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, message, list, count]
+                properties:
+                  code: { const: 200 }
+                  message: { type: string }
+                  list:
+                    type: array
+                    items: { $ref: '#/components/schemas/Manga' }
+                  count: { type: integer, minimum: 0 }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+
+  /api/manga/{mangaId}:
+    get:
+      operationId: getManga
+      tags: [漫画]
+      summary: 查询漫画详情
+      parameters:
+        - name: mangaId
+          in: path
+          required: true
+          description: 漫画 ID。
+          schema: { $ref: '#/components/schemas/PositiveId' }
+      responses:
+        '200':
+          description: 漫画详情，包括元数据、标签和所属媒体库。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, message, data]
+                properties:
+                  code: { const: 200 }
+                  message: { type: string }
+                  data: { $ref: '#/components/schemas/MangaDetail' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: 漫画不存在。
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+
+  /api/chapter-images/{chapterId}:
+    get:
+      operationId: listChapterImages
+      tags: [章节]
+      summary: 获取章节图片路径
+      description: 图片章节返回图片路径列表，PDF 章节返回单个 PDF 路径。对于压缩包章节，此请求可能启动解压任务。
+      parameters:
+        - name: chapterId
+          in: path
+          required: true
+          description: 章节 ID。
+          schema: { $ref: '#/components/schemas/PositiveId' }
+        - name: orderChapterByNumber
+          in: query
+          description: 传 `1` 时按文件路径中的数字排序，省略时按路径字符串排序。
+          schema: { type: integer }
+          example: 1
+        - name: reTry
+          in: query
+          description: 客户端轮询次数。已有解压任务且缓存尚未就绪时，传入小于 10 的值会继续等待。
+          schema: { type: number }
+          example: 1
+      responses:
+        '200':
+          description: 图片已就绪、正在解压或解压超时。通过响应体中的 `code` 和 `status` 区分。
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ChapterImages' }
+              examples:
+                ready:
+                  summary: 图片已就绪
+                  value: { code: 200, message: '', data: ['/library/comic/01.jpg'], status: compressed }
+                compressing:
+                  summary: 正在解压，可轮询
+                  value: { code: 202, message: '', data: [], status: compressing }
+                timedOut:
+                  summary: 解压超时
+                  value: { code: 500, message: 章节解压超时, data: [], status: failed }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: 章节或源文件不存在。源文件不存在时会附带 `availability`。
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ChapterImages' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+        '503':
+          description: 章节存储暂时不可用或检查超时。
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ChapterImages' }
+
+  /api/image/upload:
+    post:
+      operationId: uploadPosterImage
+      tags: [图片]
+      summary: 上传海报图片
+      description: 管理员或拥有全部媒体库权限的用户可上传。至少提供一个绑定 ID，同时提供时依次优先使用 `mangaId`、`chapterId`、`mediaId`。已有海报会被覆盖。
+      requestBody:
+        description: 在线试调时，请填写实际目标 ID。其他绑定字段请清空示例值，并取消勾选该字段的 **Send empty value**。
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [image]
+              properties:
+                image:
+                  type: string
+                  format: binary
+                  description: 图片文件。服务端根据原始文件名校验扩展名，例如 JPG、PNG、WebP 或 AVIF。
+                mangaId: { $ref: '#/components/schemas/PositiveId' }
+                chapterId: { $ref: '#/components/schemas/PositiveId' }
+                mediaId: { $ref: '#/components/schemas/PositiveId' }
+              anyOf:
+                - required: [mangaId]
+                - required: [chapterId]
+                - required: [mediaId]
+      responses:
+        '200':
+          description: 上传成功，返回保存位置及提交的绑定 ID。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, message, data]
+                properties:
+                  code: { const: 200 }
+                  message: { type: string }
+                  data:
+                    type: object
+                    required: [filePath, fileName]
+                    properties:
+                      filePath: { type: string, examples: ['/smanga/poster/smanga_manga_1.jpg'] }
+                      fileName: { type: string, examples: [smanga_manga_1.jpg] }
+                      mangaId: { $ref: '#/components/schemas/PositiveId' }
+                      chapterId: { $ref: '#/components/schemas/PositiveId' }
+                      mediaId: { $ref: '#/components/schemas/PositiveId' }
+        '400':
+          description: 缺少图片、图片格式不受支持或缺少绑定 ID。
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiError' }
+              example: { code: 400, message: 未找到上传的图片文件, error: No image file uploaded }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+
+components:
+  securitySchemes:
+    UserToken:
+      type: apiKey
+      in: header
+      name: token
+      description: 填入当前实例的 `POST /api/login` 响应中的 `data.token` 原值。
+
+  responses:
+    Unauthorized:
+      description: 缺少 token、token 失效或找不到对应用户。
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiError' }
+          example: { code: 1, message: 用户信息失效, status: token error }
+    Forbidden:
+      description: 当前用户无权访问该媒体库或执行该操作。
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiError' }
+          example: { code: 403, message: 没有权限访问, status: no permission }
+    ValidationFailed:
+      description: 参数校验失败。开发环境可包含 `error` 字段，列出具体校验错误。
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiError' }
+          example: { code: 422, message: 参数校验失败, status: validation_error }
+
+  schemas:
+    PositiveId:
+      type: integer
+      minimum: 1
+    ApiError:
+      type: object
+      required: [code, message]
+      properties:
+        code: { type: integer }
+        message: { type: string }
+        status: { type: string }
+        error:
+          description: 错误详情，可以是错误文本或参数校验错误列表。
+          type: [string, array]
+          items: { type: object }
+    Availability:
+      type: object
+      required: [status, code, message]
+      properties:
+        status: { type: string, enum: [available, unavailable, unknown] }
+        code:
+          type: string
+          enum: [AVAILABLE, STORAGE_ROOT_MISSING, STORAGE_ROOT_DISABLED, STORAGE_ROOT_UNAVAILABLE, SCAN_PATH_UNAVAILABLE, SOURCE_MISSING, SOURCE_UNAVAILABLE, CHECK_TIMEOUT]
+        message: { type: string }
+    Manga:
+      type: object
+      required: [mangaId, mediaId, pathId, mangaName, mangaPath]
+      properties:
+        mangaId: { $ref: '#/components/schemas/PositiveId' }
+        mediaId: { $ref: '#/components/schemas/PositiveId' }
+        pathId: { $ref: '#/components/schemas/PositiveId' }
+        mangaName: { type: string }
+        mangaPath: { type: string }
+        parentPath: { type: [string, 'null'] }
+        mangaCover: { type: [string, 'null'] }
+        mangaNumber: { type: [string, 'null'] }
+        chapterCount: { type: integer }
+        browseType: { type: string }
+        direction: { type: integer }
+        removeFirst: { type: integer }
+        title: { type: [string, 'null'] }
+        subTitle: { type: [string, 'null'] }
+        author: { type: [string, 'null'] }
+        describe: { type: [string, 'null'] }
+        publishDate: { type: [string, 'null'], format: date-time }
+        deleteFlag: { type: integer }
+        createTime: { type: string, format: date-time }
+        updateTime: { type: string, format: date-time }
+        chapterUpdate: { type: string, format: date-time }
+        unWatched:
+          type: integer
+          description: 当前用户的未读章节统计，只在分页列表中返回。
+    MangaDetail:
+      allOf:
+        - $ref: '#/components/schemas/Manga'
+        - type: object
+          required: [metas, tags, media]
+          properties:
+            availability: { $ref: '#/components/schemas/Availability' }
+            metas:
+              type: array
+              items: { $ref: '#/components/schemas/MangaMeta' }
+            tags:
+              type: array
+              items: { $ref: '#/components/schemas/Tag' }
+            media:
+              type: object
+              required: [mediaId, mediaName, sourceWebsite]
+              properties:
+                mediaId: { $ref: '#/components/schemas/PositiveId' }
+                mediaName: { type: string }
+                sourceWebsite: { type: [string, 'null'] }
+    MangaMeta:
+      type: object
+      required: [metaId, metaName, mangaId, hasImageFile]
+      properties:
+        metaId: { $ref: '#/components/schemas/PositiveId' }
+        metaName: { type: string }
+        mangaId: { $ref: '#/components/schemas/PositiveId' }
+        chapterId: { type: [integer, 'null'] }
+        metaFile: { type: [string, 'null'] }
+        metaContent: { type: [string, 'null'] }
+        description: { type: [string, 'null'] }
+        createTime: { type: string, format: date-time }
+        updateTime: { type: string, format: date-time }
+        hasImageFile: { type: boolean }
+    Tag:
+      type: object
+      required: [tagId, tagName]
+      properties:
+        tagId: { $ref: '#/components/schemas/PositiveId' }
+        tagName: { type: string }
+        tagColor: { type: string }
+        userId: { type: [integer, 'null'] }
+        description: { type: [string, 'null'] }
+        createTime: { type: string, format: date-time }
+        updateTime: { type: string, format: date-time }
+    ChapterImages:
+      type: object
+      required: [code, message, data, status]
+      properties:
+        code: { type: integer }
+        message: { type: string }
+        data:
+          type: array
+          items: { type: string }
+        status: { type: string }
+        availability: { $ref: '#/components/schemas/Availability' }

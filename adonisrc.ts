@@ -42,6 +42,8 @@ export default defineConfig({
   */
   preloads: [() => import('#start/routes'), () => import('#start/kernel')],
 
+  metaFiles: [{ pattern: 'docs/openapi/*.{html,yaml}', reloadServer: false }],
+
   /*
   |--------------------------------------------------------------------------
   | Tests

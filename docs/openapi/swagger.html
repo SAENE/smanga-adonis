@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Smanga API</title>
+    <link rel="stylesheet" href="/docs/swagger-ui.css" />
+    <style>
+      .docs-login-bar {
+        box-sizing: border-box;
+        display: flex;
+        align-items: center;
+        justify-content: flex-end;
+        gap: 12px;
+        max-width: 1460px;
+        margin: 0 auto;
+        padding: 16px 20px 0;
+        font: 14px system-ui, sans-serif;
+      }
+
+      .docs-login-button {
+        padding: 8px 16px;
+        border: 1px solid #b0b8c4;
+        border-radius: 4px;
+        background: #fff;
+        color: #263346;
+        font: inherit;
+        font-weight: 600;
+        cursor: pointer;
+      }
+
+      .docs-login-button.primary {
+        border-color: #194e9d;
+        background: #194e9d;
+        color: #fff;
+      }
+
+      .docs-login-button:disabled {
+        opacity: 0.65;
+        cursor: default;
+      }
+
+      #docs-login-dialog {
+        box-sizing: border-box;
+        width: min(100% - 32px, 400px);
+        padding: 24px;
+        border: 1px solid #b0b8c4;
+        border-radius: 8px;
+        color: #263346;
+        font: 14px system-ui, sans-serif;
+      }
+
+      #docs-login-dialog::backdrop {
+        background: rgb(20 30 48 / 45%);
+      }
+
+      #docs-login-dialog h2 {
+        margin: 0 0 16px;
+        font-size: 20px;
+      }
+
+      #docs-login-dialog label {
+        display: grid;
+        gap: 6px;
+        margin-bottom: 12px;
+        font-weight: 600;
+      }
+
+      #docs-login-dialog input {
+        box-sizing: border-box;
+        width: 100%;
+        padding: 8px 10px;
+        border: 1px solid #b0b8c4;
+        border-radius: 4px;
+        font: inherit;
+      }
+
+      #docs-login-error {
+        margin: 0 0 12px;
+        color: #a31926;
+      }
+
+      #docs-login-error:empty {
+        margin: 0;
+      }
+
+      .docs-login-actions {
+        display: flex;
+        justify-content: flex-end;
+        gap: 8px;
+        margin-top: 16px;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="docs-login-bar">
+      <span id="docs-login-status" role="status"></span>
+      <button id="docs-login-open" class="docs-login-button primary" type="button" disabled>
+        登录
+      </button>
+    </div>
+    <dialog id="docs-login-dialog" aria-labelledby="docs-login-title">
+      <form id="docs-login-form" method="dialog">
+        <h2 id="docs-login-title">登录 Smanga</h2>
+        <label>
+          用户名
+          <input name="userName" autocomplete="username" required autofocus />
+        </label>
+        <label>
+          密码
+          <input name="passWord" type="password" autocomplete="current-password" required />
+        </label>
+        <p id="docs-login-error" role="alert"></p>
+        <div class="docs-login-actions">
+          <button id="docs-login-cancel" class="docs-login-button" type="button">取消</button>
+          <button id="docs-login-submit" class="docs-login-button primary" type="submit">登录</button>
+        </div>
+      </form>
+    </dialog>
+    <div id="swagger-ui"></div>
+    <script src="/docs/swagger-ui-bundle.js"></script>
+    <script>
+      const openLogin = document.getElementById('docs-login-open')
+      const loginDialog = document.getElementById('docs-login-dialog')
+      const loginForm = document.getElementById('docs-login-form')
+      const cancelLogin = document.getElementById('docs-login-cancel')
+      const submitLogin = document.getElementById('docs-login-submit')
+      const loginStatus = document.getElementById('docs-login-status')
+      const loginError = document.getElementById('docs-login-error')
+      const userTokenScheme = 'UserToken'
+      const sessionPath = '/docs/session'
+      let sessionWrite = Promise.resolve()
+
+      function updateDocsSession(method, headers) {
+        const request = sessionWrite.then(() => fetch(sessionPath, {
+          method,
+          headers,
+          keepalive: true,
+          signal: AbortSignal.timeout(15000),
+        }))
+        sessionWrite = request.then((response) => response.ok, () => false)
+        return sessionWrite
+      }
+
+      const docsSessionPlugin = () => ({
+        statePlugins: {
+          auth: {
+            wrapActions: {
+              logout: (logout) => (schemes) => {
+                const result = logout(schemes)
+                if (schemes.includes(userTokenScheme)) {
+                  loginStatus.textContent = '正在清除登录状态…'
+                  void updateDocsSession('DELETE').then((cleared) => {
+                    loginStatus.textContent = cleared ? '已退出登录。' : '已退出当前页面，Cookie 清除失败。'
+                  })
+                }
+                return result
+              },
+            },
+          },
+        },
+      })
+
+      const swagger = SwaggerUIBundle({
+        dom_id: '#swagger-ui',
+        url: '/openapi.json',
+        validatorUrl: null,
+        plugins: [docsSessionPlugin],
+        onComplete: () => { void restoreDocsSession() },
+      })
+
+      async function restoreDocsSession() {
+        try {
+          const response = await fetch(sessionPath, { signal: AbortSignal.timeout(5000) })
+          if (response.status === 204) return
+          if (!response.ok) throw new Error('Failed to restore Swagger authorization')
+
+          const { token } = await response.json()
+          swagger.preauthorizeApiKey(userTokenScheme, token)
+          loginStatus.textContent = '已恢复登录。'
+        } catch {
+          loginStatus.textContent = '暂时无法恢复登录状态，请重新登录。'
+        } finally {
+          openLogin.disabled = false
+        }
+      }
+
+      openLogin.addEventListener('click', () => {
+        loginStatus.textContent = ''
+        loginDialog.showModal()
+      })
+      cancelLogin.addEventListener('click', () => loginDialog.close())
+      loginDialog.addEventListener('cancel', (event) => {
+        if (submitLogin.disabled) event.preventDefault()
+      })
+      loginDialog.addEventListener('close', () => {
+        loginForm.reset()
+        loginError.textContent = ''
+      })
+
+      loginForm.addEventListener('submit', async (event) => {
+        event.preventDefault()
+        if (submitLogin.disabled) return
+
+        const formData = new FormData(loginForm)
+        loginError.textContent = ''
+        cancelLogin.disabled = true
+        submitLogin.disabled = true
+        submitLogin.textContent = '登录中…'
+
+        try {
+          const response = await fetch('/api/login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(Object.fromEntries(formData)),
+            signal: AbortSignal.timeout(15000),
+          })
+          if (!response.ok) {
+            const loginMessages = { 401: '用户名或密码错误。', 422: '请填写有效的用户名和密码。' }
+            loginError.textContent = loginMessages[response.status] ?? '登录失败，请稍后重试。'
+            return
+          }
+
+          const { data } = await response.json()
+          if (typeof data?.token !== 'string' || !data.token) {
+            loginError.textContent = '登录响应缺少 token，请重试。'
+            return
+          }
+
+          const saved = await updateDocsSession('POST', { token: data.token })
+          swagger.preauthorizeApiKey(userTokenScheme, data.token)
+          loginDialog.close()
+          loginStatus.textContent = saved ? '登录成功，已保存授权。' : '已授权当前页面，Cookie 保存失败。'
+        } catch {
+          loginError.textContent = '登录请求失败，请稍后重试。'
+        } finally {
+          cancelLogin.disabled = false
+          submitLogin.disabled = false
+          submitLogin.textContent = '登录'
+        }
+      })
+    </script>
+  </body>
+</html>

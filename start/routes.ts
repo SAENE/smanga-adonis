@@ -10,6 +10,7 @@
 import { createReadStream } from 'node:fs'
 import router from '@adonisjs/core/services/router'
 import { frontendEnabled, frontendIndexPath, resolveFrontendFile } from '#utils/frontend_assets'
+import '#start/api_docs'
 
 const MIME_TYPES: Record<string, string> = {
   html: 'text/html',
