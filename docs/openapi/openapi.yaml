@@ -2,16 +2,23 @@ openapi: 3.1.0
 info:
   title: Smanga API
   version: 0.1.0
-  description: 点击页面右上角的 **登录**，即可自动授权漫画、章节图片和海报接口的在线试调。已有 token 也可通过 **Authorize** 填入。
+  description: Smanga 的登录、用户、媒体库、漫画、章节、图片和 OPDS 接口。业务接口可通过右上角的 **登录** 授权。OPDS 使用 **Authorize** 中的 `OpdsBasic`。
 servers:
   - url: /
 security:
   - UserToken: []
 tags:
   - name: 登录
+  - name: 用户
+  - name: 媒体库
   - name: 漫画
   - name: 章节
   - name: 图片
+  - name: OPDS
+    description: |
+      第三方阅读器的入口是 `GET /api/opds`，返回 OPDS 1.2 的 Atom XML。在阅读器中配置 Smanga 用户名、密码和完整目录 URL。
+      在 Swagger 中选择 `OpdsBasic`，使用 HTTP Basic Auth 试调。
+      目录内的跳转链接使用 `smanga.json` 中的 `opds.baseUrl`。将其设为包含 `/api` 的外部地址，例如 `https://manga.example.com/api`。
 
 paths:
   /api/login:
@@ -55,6 +62,412 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+
+  /api/user:
+    get:
+      operationId: listUsers
+      tags: [用户]
+      summary: 查询用户列表
+      description: 需要管理员权限。`page` 和 `pageSize` 同时提供时启用分页。
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: 用户列表与用户总数。每条记录的 `mediaPermissons` 是授权媒体库 ID 列表。
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ListEnvelope'
+                  - properties:
+                      list:
+                        type: array
+                        items:
+                          allOf:
+                            - $ref: '#/components/schemas/UserRecord'
+                            - required: [mediaPermissons]
+                              properties:
+                                mediaPermissons: { $ref: '#/components/schemas/IdList' }
+        '401': { $ref: '#/components/responses/AdminUnauthorized' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+    post:
+      operationId: createUser
+      tags: [用户]
+      summary: 创建用户
+      description: 需要管理员权限。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/UserCredentialsAndPermissions'
+                - required: [userName, passWord]
+                  properties:
+                    userName: { minLength: 1 }
+                    passWord: { minLength: 1 }
+      responses:
+        '200': { $ref: '#/components/responses/UserResult' }
+        '401': { $ref: '#/components/responses/AdminUnauthorized' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+        '500': { $ref: '#/components/responses/OperationFailed' }
+
+  /api/user/{userId}:
+    parameters:
+      - $ref: '#/components/parameters/UserId'
+    get:
+      operationId: getUser
+      tags: [用户]
+      summary: 查询指定用户
+      description: 需要管理员权限。用户不存在时返回 HTTP 200，`data` 为 `null`。
+      responses:
+        '200': { $ref: '#/components/responses/UserLookup' }
+        '401': { $ref: '#/components/responses/AdminUnauthorized' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+    put:
+      operationId: updateUser
+      tags: [用户]
+      summary: 更新用户及媒体库权限
+      description: 需要管理员权限。`mediaLimit` 只更新数组中列出的媒体库授权。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/UserCredentialsAndPermissions'
+                - properties:
+                    userConfig: { description: 用户偏好配置，可传 JSON 对象或其字符串形式。 }
+      responses:
+        '200': { $ref: '#/components/responses/UserResult' }
+        '401': { $ref: '#/components/responses/AdminUnauthorized' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+        '500': { $ref: '#/components/responses/OperationFailed' }
+    delete:
+      operationId: deleteUser
+      tags: [用户]
+      summary: 删除用户
+      description: 需要管理员权限。操作会在事务中删除该用户的登录记录、token、权限和相关使用记录。
+      responses:
+        '200': { $ref: '#/components/responses/UserResult' }
+        '401': { $ref: '#/components/responses/AdminUnauthorized' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+        '500': { $ref: '#/components/responses/OperationFailed' }
+
+  /api/user/me:
+    get:
+      operationId: getCurrentUser
+      tags: [用户]
+      summary: 查询当前登录用户
+      responses:
+        '200':
+          description: 当前用户身份、头像与权限范围。
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/DataEnvelope'
+                  - properties:
+                      data:
+                        allOf:
+                          - $ref: '#/components/schemas/UserIdentity'
+                          - required: [avatarPath]
+                            properties:
+                              avatarPath: { type: string, description: 头像的服务器路径，未设置时为空字符串。 }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/ResourceNotFound' }
+
+  /api/client-user-config:
+    get:
+      operationId: getCurrentUserConfig
+      tags: [用户]
+      summary: 读取当前用户的客户端配置
+      responses:
+        '200':
+          description: 当前用户的偏好配置。SQLite 部署通常返回 JSON 字符串，其他数据库可返回解析后的 JSON。
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DataEnvelope' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/ResourceNotFound' }
+
+  /api/user/avatar:
+    post:
+      operationId: uploadCurrentUserAvatar
+      tags: [用户]
+      summary: 上传当前用户的头像
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [avatar]
+              properties:
+                avatar: { type: string, format: binary, description: 图片文件字段名为 `avatar`。 }
+      responses:
+        '200':
+          description: 上传成功，返回相对头像路径和服务器文件路径。
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/DataEnvelope'
+                  - properties:
+                      data:
+                        type: object
+                        required: [header, avatarPath]
+                        properties:
+                          header: { type: string, examples: ['avatars/user_1.png'] }
+                          avatarPath: { type: string }
+        '400': { $ref: '#/components/responses/BadImageRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /api/user/avatar/{userId}:
+    get:
+      operationId: getUserAvatar
+      tags: [用户]
+      summary: 获取用户头像图片
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      responses:
+        '200':
+          description: 头像二进制内容。响应可公开缓存 24 小时。
+          headers:
+            Cache-Control:
+              schema: { type: string, example: 'public, max-age=86400' }
+          content:
+            image/*:
+              schema: { $ref: '#/components/schemas/BinaryFile' }
+        '404': { $ref: '#/components/responses/ResourceNotFound' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+
+  /api/media:
+    get:
+      operationId: listMedia
+      tags: [媒体库]
+      summary: 查询媒体库列表
+      description: 返回当前用户可访问的媒体库，按媒体库 ID 降序排列。`page` 和 `pageSize` 同时提供时启用分页。
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+        - name: archived
+          in: query
+          description: 管理员可传 `true` 查看已停用的媒体库。
+          schema: { type: boolean, default: false }
+      responses:
+        '200':
+          description: 媒体库列表及总数。每条记录包含漫画数量和存储可用状态。
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ListEnvelope'
+                  - properties:
+                      list: { type: array, items: { $ref: '#/components/schemas/Media' } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+    post:
+      operationId: createMedia
+      tags: [媒体库]
+      summary: 创建媒体库
+      description: 管理员或拥有全部媒体库权限的用户可操作。首次创建时传入 `mediaType`。同名媒体库已存在时返回该记录，已停用的记录会先恢复。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/MediaInput'
+                - required: [mediaName]
+            example: { mediaName: 示例漫画库, mediaType: 0 }
+      responses:
+        '200': { $ref: '#/components/responses/MediaResult' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/CleanupConflict' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+
+  /api/media/{mediaId}:
+    parameters:
+      - $ref: '#/components/parameters/MediaId'
+    get:
+      operationId: getMedia
+      tags: [媒体库]
+      summary: 查询媒体库详情
+      description: 查询启用中的媒体库及存储可用状态。用户有权查询但未找到启用的记录时，`data` 为 `null`。
+      responses:
+        '200': { $ref: '#/components/responses/MediaLookup' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+    put:
+      operationId: updateMedia
+      tags: [媒体库]
+      summary: 更新媒体库
+      description: 管理员或拥有全部媒体库权限的用户可操作。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/MediaInput'
+                - properties:
+                    mediaCover: { type: string, description: 媒体库封面路径。 }
+      responses:
+        '200': { $ref: '#/components/responses/MediaResult' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+    delete:
+      operationId: deleteMedia
+      tags: [媒体库]
+      summary: 停用或永久清理媒体库
+      description: 需要管理员权限。默认停用媒体库。`purge=true` 入队清理记录，`deleteFile=true` 还会请求清理源文件。
+      parameters:
+        - $ref: '#/components/parameters/Purge'
+        - $ref: '#/components/parameters/DeleteFile'
+      responses:
+        '200': { $ref: '#/components/responses/Message' }
+        '202': { $ref: '#/components/responses/DeleteQueued' }
+        '401': { $ref: '#/components/responses/AdminUnauthorized' }
+        '404': { $ref: '#/components/responses/ResourceNotFound' }
+        '409': { $ref: '#/components/responses/CleanupConflict' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+
+  /api/media/{mediaIds}/batch:
+    delete:
+      operationId: deleteMediaBatch
+      tags: [媒体库]
+      summary: 批量停用或永久清理媒体库
+      description: 需要管理员权限。批量操作使用 JSON 请求体中的 `mediaIds`，路径中的逗号分隔 ID 应与请求体一致。
+      parameters:
+        - { name: mediaIds, in: path, required: true, schema: { $ref: '#/components/schemas/IdCsv' } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [mediaIds]
+              properties:
+                mediaIds: { $ref: '#/components/schemas/IdList', minItems: 1 }
+                purge: { type: boolean, default: false, description: 请求永久清理记录。 }
+                deleteFile: { type: boolean, default: false, description: 请求同时删除源文件。 }
+      responses:
+        '200':
+          description: 批量停用完成，`data.count` 为处理的媒体库数量。
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/DataEnvelope'
+                  - properties:
+                      data: { $ref: '#/components/schemas/CountResult' }
+        '202': { $ref: '#/components/responses/DeleteQueued' }
+        '401': { $ref: '#/components/responses/AdminUnauthorized' }
+        '409': { $ref: '#/components/responses/CleanupConflict' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+
+  /api/media/{mediaId}/restore:
+    post:
+      operationId: restoreMedia
+      tags: [媒体库]
+      summary: 恢复已停用的媒体库
+      description: 需要管理员权限。永久清理任务仍在执行时返回冲突。
+      parameters:
+        - $ref: '#/components/parameters/MediaId'
+      responses:
+        '200': { $ref: '#/components/responses/MediaResult' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/ResourceNotFound' }
+        '409': { $ref: '#/components/responses/CleanupConflict' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+
+  /api/media-cover/{mediaId}:
+    put:
+      operationId: generateMediaCover
+      tags: [媒体库]
+      summary: 生成媒体库封面
+      description: 管理员或拥有全部媒体库权限的用户可操作。
+      parameters:
+        - $ref: '#/components/parameters/MediaId'
+      responses:
+        '200':
+          description: 封面生成成功，`data` 为封面文件路径。
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/DataEnvelope'
+                  - properties:
+                      data: { type: string }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+        '500': { $ref: '#/components/responses/OperationFailed' }
+
+  /api/media/{mediaId}/scan:
+    put:
+      operationId: scanMedia
+      tags: [媒体库]
+      summary: 提交媒体库扫描任务
+      description: 管理员或拥有全部媒体库权限的用户可操作。为媒体库中启用的路径创建扫描报告并尝试入队，已有任务时跳过重复提交。
+      parameters:
+        - $ref: '#/components/parameters/MediaId'
+      responses:
+        '200':
+          description: 返回本次创建的扫描报告 ID，其中可能包括因任务重复而标记失败的报告。
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/DataEnvelope'
+                  - properties:
+                      data:
+                        type: object
+                        required: [scanRunIds]
+                        properties:
+                          scanRunIds: { $ref: '#/components/schemas/IdList' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+
+  /api/media/{mediaId}/reload-meta:
+    post:
+      operationId: queueMediaMetadataRefresh
+      tags: [媒体库]
+      summary: 提交媒体库元数据刷新任务
+      description: 需要管理员权限。任务将分批为媒体库中的漫画提交元数据刷新。
+      parameters:
+        - $ref: '#/components/parameters/MediaId'
+      responses:
+        '200': { $ref: '#/components/responses/Message', description: 已有元数据刷新任务。 }
+        '202':
+          description: 新任务已入队。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, message, data]
+                properties:
+                  code: { const: 202 }
+                  message: { type: string }
+                  data:
+                    type: object
+                    required: [mediaId, taskId]
+                    properties:
+                      mediaId: { $ref: '#/components/schemas/PositiveId' }
+                      taskId: { $ref: '#/components/schemas/QueueTaskId' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/ResourceNotFound' }
         '422': { $ref: '#/components/responses/ValidationFailed' }
 
   /api/manga:
@@ -109,18 +522,38 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '422': { $ref: '#/components/responses/ValidationFailed' }
+    post:
+      operationId: createManga
+      tags: [漫画]
+      summary: 创建漫画
+      description: 提交漫画名称、所属媒体库、扫描路径 ID 和漫画路径。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [mangaName, mediaId, pathId, mangaPath]
+              properties:
+                mangaName: { type: string, minLength: 1 }
+                mediaId: { $ref: '#/components/schemas/PositiveId' }
+                pathId: { $ref: '#/components/schemas/PositiveId' }
+                mangaPath: { type: string }
+                mangaNumber: { type: string }
+                mangaCover: { type: string }
+                parentPath: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/MangaResult' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
 
   /api/manga/{mangaId}:
+    parameters:
+      - $ref: '#/components/parameters/MangaId'
     get:
       operationId: getManga
       tags: [漫画]
       summary: 查询漫画详情
-      parameters:
-        - name: mangaId
-          in: path
-          required: true
-          description: 漫画 ID。
-          schema: { $ref: '#/components/schemas/PositiveId' }
       responses:
         '200':
           description: 漫画详情，包括元数据、标签和所属媒体库。
@@ -141,6 +574,441 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/ApiError' }
         '422': { $ref: '#/components/responses/ValidationFailed' }
+    put:
+      operationId: updateManga
+      tags: [漫画]
+      summary: 更新漫画
+      description: 需要访问漫画所属媒体库的权限。关联存储根时，漫画路径按存储根相对路径校验。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                mangaName: { type: string }
+                mangaNumber: { type: string }
+                mangaPath: { type: string }
+                mangaCover: { type: string }
+                removeFirst: { type: number }
+                browseType: { type: string }
+                direction: { type: number }
+      responses:
+        '200': { $ref: '#/components/responses/MangaResult' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/ResourceNotFound' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+    delete:
+      operationId: deleteManga
+      tags: [漫画]
+      summary: 提交漫画清理任务
+      description: 需要管理员权限。默认清理漫画记录，`deleteFile=true` 还会请求删除源文件。
+      parameters:
+        - $ref: '#/components/parameters/DeleteFile'
+      responses:
+        '202': { $ref: '#/components/responses/DeleteQueued' }
+        '401': { $ref: '#/components/responses/AdminUnauthorized' }
+        '404': { $ref: '#/components/responses/ResourceNotFound' }
+        '409': { $ref: '#/components/responses/CleanupConflict' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+
+  /api/manga/{mangaIds}/batch:
+    delete:
+      operationId: deleteMangaBatch
+      tags: [漫画]
+      summary: 批量提交漫画清理任务
+      description: 需要管理员权限。批量操作使用 JSON 请求体中的 `mangaIds`，路径中的逗号分隔 ID 应与请求体一致。
+      parameters:
+        - { name: mangaIds, in: path, required: true, schema: { $ref: '#/components/schemas/IdCsv' } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [mangaIds]
+              properties:
+                mangaIds: { $ref: '#/components/schemas/IdList', minItems: 1 }
+                deleteFile: { type: boolean, default: false, description: 请求同时删除源文件。 }
+      responses:
+        '202': { $ref: '#/components/responses/DeleteQueued' }
+        '401': { $ref: '#/components/responses/AdminUnauthorized' }
+        '409': { $ref: '#/components/responses/CleanupConflict' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+
+  /api/manga/{mangaId}/scan:
+    put:
+      operationId: scanManga
+      tags: [漫画]
+      summary: 提交漫画扫描任务
+      description: 需要访问漫画所属媒体库的权限。提交后台任务重新扫描漫画及章节。
+      parameters:
+        - $ref: '#/components/parameters/MangaId'
+      responses:
+        '200': { $ref: '#/components/responses/MangaResult', description: 已提交扫描，返回漫画记录。 }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/ResourceNotFound' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+
+  /api/manga/{mangaId}/reload-meta:
+    put:
+      operationId: refreshMangaMetadata
+      tags: [漫画]
+      summary: 同步刷新单部漫画的元数据
+      description: 需要访问漫画所属媒体库的权限。请求等待元数据和封面刷新完成。
+      parameters:
+        - $ref: '#/components/parameters/MangaId'
+      responses:
+        '200':
+          description: 刷新完成，`data` 为 `true`。
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/MessageEnvelope'
+                  - properties:
+                      data: { const: true }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/ResourceNotFound' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+
+  /api/manga/batch/reload-meta:
+    post:
+      operationId: queueMangaMetadataRefreshBatch
+      tags: [漫画]
+      summary: 批量提交漫画元数据刷新任务
+      description: 需要管理员权限。相同漫画的待处理或运行中任务会去重。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ids]
+              properties:
+                ids: { $ref: '#/components/schemas/BatchIdList', minItems: 1, maxItems: 1000 }
+      responses:
+        '202':
+          description: 同时返回新入队、已有任务和跳过的漫画 ID。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, data]
+                properties:
+                  code: { const: 202 }
+                  data:
+                    type: object
+                    required: [queuedIds, alreadyQueuedIds, skippedIds]
+                    properties:
+                      queuedIds: { $ref: '#/components/schemas/IdList' }
+                      alreadyQueuedIds: { $ref: '#/components/schemas/IdList' }
+                      skippedIds: { $ref: '#/components/schemas/IdList' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+
+  /api/manga/{mangaId}/meta:
+    put:
+      operationId: updateMangaMetadata
+      tags: [漫画]
+      summary: 更新漫画元数据
+      description: 需要访问漫画所属媒体库的权限。可用 `wirteMetaJson` 尝试同步到漫画目录的元数据文件，字段名沿用现有接口拼写。
+      parameters:
+        - $ref: '#/components/parameters/MangaId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                title: { type: string }
+                author: { type: string }
+                publishDate: { type: string }
+                mangaCover: { type: string }
+                star: { description: 评分，写入数据库时转为字符串。 }
+                describe: { type: string }
+                tags: { description: 元数据文件中的标签值。 }
+                wirteMetaJson: { type: boolean, description: 请求同时写入元数据文件。 }
+      responses:
+        '200':
+          description: 更新完成。`data` 是六项写入调用的兼容占位数组。
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/DataEnvelope'
+                  - properties:
+                      data: { type: array, minItems: 6, maxItems: 6, items: { type: 'null' } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/ResourceNotFound' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+
+  /api/manga/{mangaId}/tags:
+    put:
+      operationId: replaceMangaTags
+      tags: [漫画]
+      summary: 替换单部漫画的标签
+      description: 需要访问漫画所属媒体库的权限。传入完整标签列表，空数组会清除现有标签。
+      parameters:
+        - $ref: '#/components/parameters/MangaId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [tags]
+              properties:
+                tags:
+                  type: array
+                  items:
+                    type: object
+                    required: [tagId]
+                    properties:
+                      tagId: { $ref: '#/components/schemas/PositiveId' }
+                      tagName: { type: string, description: 写入元数据文件时使用的标签名称。 }
+                metaWriteJson: { type: boolean, description: 请求同时写入元数据文件。 }
+      responses:
+        '200':
+          description: 替换完成，`data.count` 为写入的标签关联数量。
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/DataEnvelope'
+                  - properties:
+                      data: { $ref: '#/components/schemas/CountResult' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/ResourceNotFound' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+
+  /api/manga/batch/tags:
+    put:
+      operationId: updateMangaTagsBatch
+      tags: [漫画]
+      summary: 批量新增、移除或替换漫画标签
+      description: 需要管理员权限。`target=chapter` 时使用章节所属漫画，重复漫画只处理一次。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [target, ids, operation, tagIds]
+              properties:
+                target: { type: string, enum: [manga, chapter] }
+                ids: { $ref: '#/components/schemas/BatchIdList', minItems: 1, maxItems: 1000 }
+                operation: { type: string, enum: [add, remove, replace] }
+                tagIds: { $ref: '#/components/schemas/BatchIdList', maxItems: 100 }
+                metaWriteJson: { type: boolean, description: 请求同时写入元数据文件。 }
+      responses:
+        '200':
+          description: 返回处理的漫画数量以及元数据文件写入失败的漫画 ID。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, data]
+                properties:
+                  code: { const: 200 }
+                  data:
+                    type: object
+                    required: [count, metadataFailedIds]
+                    properties:
+                      count: { type: integer, minimum: 0 }
+                      metadataFailedIds: { $ref: '#/components/schemas/IdList' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+
+  /api/manga/{mangaId}/compress:
+    parameters:
+      - $ref: '#/components/parameters/MangaId'
+    put:
+      operationId: queueMangaChapterExtraction
+      tags: [漫画]
+      summary: 提交漫画章节解压任务
+      description: 需要访问漫画所属媒体库的权限。为没有解压记录的章节提交任务。
+      responses:
+        '200': { $ref: '#/components/responses/Message' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/ResourceNotFound' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+    delete:
+      operationId: deleteMangaExtractionCache
+      tags: [漫画]
+      summary: 清除漫画的章节解压缓存
+      description: 需要管理员权限。清理解压目录及关联的解压记录。
+      responses:
+        '200': { $ref: '#/components/responses/Message' }
+        '401': { $ref: '#/components/responses/AdminUnauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/ResourceNotFound' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+
+  /api/chapter:
+    get:
+      operationId: listChapters
+      tags: [章节]
+      summary: 查询章节列表
+      description: 指定 `mangaId` 时按漫画所属媒体库查询。分页时传入 `page` 和 `pageSize`，`keyWord` 按章节副标题匹配且仅在分页时生效。
+      parameters:
+        - name: mangaId
+          in: query
+          description: 按漫画 ID 筛选。
+          schema: { $ref: '#/components/schemas/PositiveId' }
+        - name: mediaId
+          in: query
+          description: 按媒体库筛选，指定 `mangaId` 时以漫画所属媒体库为准。
+          schema: { $ref: '#/components/schemas/PositiveId' }
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+        - { name: keyWord, in: query, schema: { type: string }, description: 章节副标题的搜索词。 }
+        - $ref: '#/components/parameters/ChapterOrder'
+      responses:
+        '200':
+          description: 章节列表和总数。指定漫画且关联存储根时可附带 `availability`。
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ListEnvelope'
+                  - properties:
+                      list:
+                        type: array
+                        items: { $ref: '#/components/schemas/ChapterListItem' }
+                      availability: { $ref: '#/components/schemas/Availability' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/ResourceNotFound', description: 指定的漫画不存在。 }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+    post:
+      operationId: createChapter
+      tags: [章节]
+      summary: 创建章节
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [chapterName, mangaId, mediaId, pathId, chapterPath]
+              properties:
+                chapterName: { type: string, minLength: 1 }
+                mangaId: { $ref: '#/components/schemas/PositiveId' }
+                mediaId: { $ref: '#/components/schemas/PositiveId' }
+                pathId: { $ref: '#/components/schemas/PositiveId' }
+                chapterPath: { type: string }
+                chapterType: { type: string, examples: [img, pdf, zip] }
+                chapterNumber: { type: string }
+                chapterCover: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/ChapterResult' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+
+  /api/chapter/{chapterId}:
+    parameters:
+      - $ref: '#/components/parameters/ChapterId'
+    get:
+      operationId: getChapter
+      tags: [章节]
+      summary: 查询章节详情
+      description: 需要访问章节所属媒体库的权限。
+      responses:
+        '200': { $ref: '#/components/responses/ChapterResult' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/ResourceNotFound' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+    put:
+      operationId: updateChapter
+      tags: [章节]
+      summary: 更新章节
+      description: 关联存储根时会按相对路径规则校验章节路径。`chapterNumber` 支持字符串或数字，字符串可保留前导零。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                chapterName: { type: string }
+                chapterPath: { type: string }
+                chapterCover: { type: string }
+                chapterNumber: { type: [string, number], examples: ['001'] }
+      responses:
+        '200': { $ref: '#/components/responses/ChapterResult' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/ResourceNotFound' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+    delete:
+      operationId: deleteChapter
+      tags: [章节]
+      summary: 提交章节清理任务
+      description: 需要管理员权限。默认清理章节记录，`deleteFile=true` 还会请求删除源文件。
+      parameters:
+        - $ref: '#/components/parameters/DeleteFile'
+      responses:
+        '202': { $ref: '#/components/responses/DeleteQueued' }
+        '401': { $ref: '#/components/responses/AdminUnauthorized' }
+        '404': { $ref: '#/components/responses/ResourceNotFound' }
+        '409': { $ref: '#/components/responses/CleanupConflict' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+
+  /api/chapter/{chapterIds}/batch:
+    delete:
+      operationId: deleteChapterBatch
+      tags: [章节]
+      summary: 批量提交章节清理任务
+      description: 需要管理员权限。章节 ID 从路径读取，使用逗号分隔。
+      parameters:
+        - { name: chapterIds, in: path, required: true, schema: { $ref: '#/components/schemas/IdCsv' } }
+        - $ref: '#/components/parameters/DeleteFile'
+      responses:
+        '202': { $ref: '#/components/responses/DeleteQueued' }
+        '401': { $ref: '#/components/responses/AdminUnauthorized' }
+        '409': { $ref: '#/components/responses/CleanupConflict' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+
+  /api/chapter-first:
+    get:
+      operationId: getFirstChapter
+      tags: [章节]
+      summary: 查询漫画的第一章
+      description: 按 `order` 查找排序后的第一章。没有可用章节时，`data` 为 `null`。
+      parameters:
+        - { name: mangaId, in: query, required: true, schema: { $ref: '#/components/schemas/PositiveId' } }
+        - $ref: '#/components/parameters/ChapterOrder'
+      responses:
+        '200': { $ref: '#/components/responses/FirstChapterLookup' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/ResourceNotFound', description: 指定的漫画不存在。 }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+
+  /api/chapter/{chapterId}/compress:
+    delete:
+      operationId: deleteChapterExtractionCache
+      tags: [章节]
+      summary: 清除章节解压缓存
+      description: 需要管理员权限。清理解压目录及关联的解压记录。
+      parameters:
+        - $ref: '#/components/parameters/ChapterId'
+      responses:
+        '200': { $ref: '#/components/responses/Message' }
+        '401': { $ref: '#/components/responses/AdminUnauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/ResourceNotFound', description: 解压记录不存在。 }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
 
   /api/chapter-images/{chapterId}:
     get:
@@ -149,11 +1017,7 @@ paths:
       summary: 获取章节图片路径
       description: 图片章节返回图片路径列表，PDF 章节返回单个 PDF 路径。对于压缩包章节，此请求可能启动解压任务。
       parameters:
-        - name: chapterId
-          in: path
-          required: true
-          description: 章节 ID。
-          schema: { $ref: '#/components/schemas/PositiveId' }
+        - $ref: '#/components/parameters/ChapterId'
         - name: orderChapterByNumber
           in: query
           description: 传 `1` 时按文件路径中的数字排序，省略时按路径字符串排序。
@@ -193,6 +1057,74 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ChapterImages' }
+
+  /api/image:
+    get:
+      operationId: getReaderImage
+      tags: [图片]
+      summary: 读取章节图片文件
+      parameters:
+        - name: file
+          in: query
+          required: true
+          description: 使用章节图片接口返回的服务器文件路径。
+          schema: { type: string, minLength: 1 }
+      responses:
+        '200': { $ref: '#/components/responses/ReaderImage' }
+        '400': { $ref: '#/components/responses/BadImageRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+    post:
+      operationId: readReaderImage
+      tags: [图片]
+      summary: 通过 JSON 请求读取章节图片文件
+      description: 阅读器使用的调用方式。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: { type: string, minLength: 1, description: 章节图片接口返回的服务器文件路径。 }
+      responses:
+        '200': { $ref: '#/components/responses/ReaderImage' }
+        '400': { $ref: '#/components/responses/BadImageRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+
+  /api/image/cover/{kind}/{id}:
+    post:
+      operationId: getLibraryImageCover
+      tags: [图片]
+      summary: 获取漫画、章节或元数据封面
+      description: 根据类型和 ID 获取对应图片。需要访问图片所属媒体库的权限。
+      parameters:
+        - { name: kind, in: path, required: true, schema: { type: string, enum: [manga, chapter, meta] } }
+        - name: id
+          in: path
+          required: true
+          description: 对应的漫画、章节或元数据 ID。
+          schema: { $ref: '#/components/schemas/PositiveId' }
+        - name: cacheOnly
+          in: query
+          description: '当 `kind=meta` 时，传入 `1` 可跳过从媒体库读取源图和创建缓存。'
+          schema: { type: integer, enum: [1] }
+      responses:
+        '200':
+          description: 图片二进制内容，类型取决于源图或缓存格式。
+          headers:
+            Cache-Control:
+              schema: { type: string, example: 'private, no-cache' }
+          content:
+            image/*:
+              schema: { $ref: '#/components/schemas/BinaryFile' }
+        '400': { $ref: '#/components/responses/BadImageRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/ImageAccessDenied' }
+        '404': { $ref: '#/components/responses/ImageNotFound' }
+        '503': { $ref: '#/components/responses/ImageUnavailable' }
 
   /api/image/upload:
     post:
@@ -250,6 +1182,255 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '422': { $ref: '#/components/responses/ValidationFailed' }
 
+  /api/opds:
+    get:
+      operationId: getOpdsCatalog
+      tags: [OPDS]
+      summary: 获取 OPDS 根目录
+      description: 返回媒体库、最近更新、我的收藏和 OpenSearch 搜索入口。第三方阅读器从这里发现后续链接。
+      security: [{ OpdsBasic: [] }]
+      responses:
+        '200': { $ref: '#/components/responses/OpdsNavigationFeed' }
+        '401': { $ref: '#/components/responses/OpdsUnauthorized' }
+        '404': { $ref: '#/components/responses/OpdsNotFound', description: OPDS 已停用。 }
+
+  /api/opds/opensearch.xml:
+    get:
+      operationId: getOpdsSearchDescription
+      tags: [OPDS]
+      summary: 获取 OpenSearch 描述文件
+      description: 提供搜索 URL 模板，搜索词使用 `q`，页码使用 `page`。
+      security: [{ OpdsBasic: [] }]
+      responses:
+        '200':
+          description: OpenSearch 描述 XML，根元素为 `OpenSearchDescription`。
+          headers:
+            Cache-Control:
+              schema: { type: string, example: 'public, max-age=3600' }
+          content:
+            application/opensearchdescription+xml:
+              schema: { type: string }
+        '401': { $ref: '#/components/responses/OpdsUnauthorized' }
+        '404': { $ref: '#/components/responses/OpdsNotFound', description: OPDS 已停用。 }
+
+  /api/opds/search:
+    get:
+      operationId: searchOpdsManga
+      tags: [OPDS]
+      summary: 搜索可访问的漫画
+      description: 模糊匹配漫画名称、标题、副标题和作者，按更新时间降序排列。搜索词为空时返回空目录。
+      security: [{ OpdsBasic: [] }]
+      parameters:
+        - name: q
+          in: query
+          description: 搜索词，首尾空白会被去除。
+          schema: { type: string }
+        - $ref: '#/components/parameters/OpdsPage'
+      responses:
+        '200': { $ref: '#/components/responses/OpdsAcquisitionFeed' }
+        '401': { $ref: '#/components/responses/OpdsUnauthorized' }
+        '404': { $ref: '#/components/responses/OpdsNotFound', description: OPDS 已停用。 }
+
+  /api/opds/latest:
+    get:
+      operationId: listLatestOpdsManga
+      tags: [OPDS]
+      summary: 查询最近更新的漫画
+      description: 按章节更新时间、漫画更新时间依次降序排列，只列出当前用户可以访问的漫画。
+      security: [{ OpdsBasic: [] }]
+      parameters:
+        - $ref: '#/components/parameters/OpdsPage'
+      responses:
+        '200': { $ref: '#/components/responses/OpdsAcquisitionFeed' }
+        '401': { $ref: '#/components/responses/OpdsUnauthorized' }
+        '404': { $ref: '#/components/responses/OpdsNotFound', description: OPDS 已停用。 }
+
+  /api/opds/collects:
+    get:
+      operationId: listFavoriteOpdsManga
+      tags: [OPDS]
+      summary: 查询当前账户收藏的漫画
+      description: 按收藏更新时间降序排列。条目会按媒体库权限过滤，分页总数按收藏记录统计。
+      security: [{ OpdsBasic: [] }]
+      parameters:
+        - $ref: '#/components/parameters/OpdsPage'
+      responses:
+        '200': { $ref: '#/components/responses/OpdsAcquisitionFeed' }
+        '401': { $ref: '#/components/responses/OpdsUnauthorized' }
+        '404': { $ref: '#/components/responses/OpdsNotFound', description: OPDS 已停用。 }
+
+  /api/opds/libraries:
+    get:
+      operationId: listOpdsLibraries
+      tags: [OPDS]
+      summary: 查询可访问的媒体库
+      description: 返回当前用户有权访问且已启用的媒体库，每条记录链接到对应的漫画目录。
+      security: [{ OpdsBasic: [] }]
+      responses:
+        '200': { $ref: '#/components/responses/OpdsNavigationFeed' }
+        '401': { $ref: '#/components/responses/OpdsUnauthorized' }
+        '404': { $ref: '#/components/responses/OpdsNotFound', description: OPDS 已停用。 }
+
+  /api/opds/libraries/{mediaId}:
+    get:
+      operationId: listOpdsLibraryManga
+      tags: [OPDS]
+      summary: 浏览媒体库内的漫画
+      description: 按漫画名称升序排列。漫画条目可链接到章节目录和封面。
+      security: [{ OpdsBasic: [] }]
+      parameters:
+        - $ref: '#/components/parameters/MediaId'
+        - $ref: '#/components/parameters/OpdsPage'
+      responses:
+        '200': { $ref: '#/components/responses/OpdsAcquisitionFeed' }
+        '400': { $ref: '#/components/responses/OpdsBadRequest' }
+        '401': { $ref: '#/components/responses/OpdsUnauthorized' }
+        '403': { $ref: '#/components/responses/OpdsForbidden' }
+        '404': { $ref: '#/components/responses/OpdsNotFound', description: 媒体库不存在、已停用，或 OPDS 已停用。 }
+
+  /api/opds/manga/{mangaId}:
+    get:
+      operationId: listOpdsMangaChapters
+      tags: [OPDS]
+      summary: 浏览漫画的章节目录
+      description: 按章节编号、章节名称依次升序排列。条目包含下载链接，并可附带封面和逐页阅读链接。
+      security: [{ OpdsBasic: [] }]
+      parameters:
+        - $ref: '#/components/parameters/MangaId'
+        - $ref: '#/components/parameters/OpdsPage'
+      responses:
+        '200': { $ref: '#/components/responses/OpdsAcquisitionFeed' }
+        '400': { $ref: '#/components/responses/OpdsBadRequest' }
+        '401': { $ref: '#/components/responses/OpdsUnauthorized' }
+        '403': { $ref: '#/components/responses/OpdsForbidden' }
+        '404': { $ref: '#/components/responses/OpdsNotFound' }
+
+  /api/opds/manga/{mangaId}/cover:
+    get:
+      operationId: getOpdsMangaCover
+      tags: [OPDS]
+      summary: 获取漫画封面
+      security: [{ OpdsBasic: [] }]
+      parameters:
+        - $ref: '#/components/parameters/MangaId'
+      responses:
+        '200': { $ref: '#/components/responses/OpdsCover' }
+        '400': { $ref: '#/components/responses/OpdsBadRequest' }
+        '401': { $ref: '#/components/responses/OpdsUnauthorized' }
+        '403': { $ref: '#/components/responses/OpdsForbidden' }
+        '404': { $ref: '#/components/responses/OpdsNotFound' }
+
+  /api/opds/chapter/{chapterId}:
+    get:
+      operationId: getOpdsChapterEntry
+      tags: [OPDS]
+      summary: 获取独立章节条目
+      description: 返回单个 Atom `entry`，包含下载链接，可附带章节封面和逐页阅读链接。
+      security: [{ OpdsBasic: [] }]
+      parameters:
+        - $ref: '#/components/parameters/ChapterId'
+      responses:
+        '200':
+          description: Atom 章节条目 XML。
+          headers:
+            Cache-Control:
+              schema: { type: string, example: no-cache }
+          content:
+            'application/atom+xml;type=entry;profile=opds-catalog':
+              schema: { type: string }
+        '400': { $ref: '#/components/responses/OpdsBadRequest' }
+        '401': { $ref: '#/components/responses/OpdsUnauthorized' }
+        '403': { $ref: '#/components/responses/OpdsForbidden' }
+        '404': { $ref: '#/components/responses/OpdsNotFound' }
+
+  /api/opds/chapter/{chapterId}/cover:
+    get:
+      operationId: getOpdsChapterCover
+      tags: [OPDS]
+      summary: 获取章节自身的封面
+      security: [{ OpdsBasic: [] }]
+      parameters:
+        - $ref: '#/components/parameters/ChapterId'
+      responses:
+        '200': { $ref: '#/components/responses/OpdsCover' }
+        '400': { $ref: '#/components/responses/OpdsBadRequest' }
+        '401': { $ref: '#/components/responses/OpdsUnauthorized' }
+        '403': { $ref: '#/components/responses/OpdsForbidden' }
+        '404': { $ref: '#/components/responses/OpdsNotFound' }
+
+  /api/opds/chapter/{chapterId}/download:
+    get:
+      operationId: downloadOpdsChapter
+      tags: [OPDS]
+      summary: 下载章节文件
+      description: 图片目录即时打包为 CBZ。已有的压缩包、PDF 或电子书按原文件返回，媒体类型由扩展名决定。
+      security: [{ OpdsBasic: [] }]
+      parameters:
+        - $ref: '#/components/parameters/ChapterId'
+      responses:
+        '200':
+          description: 章节文件附件。文件名使用 UTF-8 编码。
+          headers:
+            Content-Disposition:
+              schema: { type: string, example: "attachment; filename*=UTF-8''chapter.cbz" }
+            Content-Length:
+              schema: { type: integer, minimum: 0 }
+          content:
+            application/vnd.comicbook+zip:
+              schema: { $ref: '#/components/schemas/BinaryFile' }
+            application/vnd.comicbook-rar:
+              schema: { $ref: '#/components/schemas/BinaryFile' }
+            application/zip:
+              schema: { $ref: '#/components/schemas/BinaryFile' }
+            application/x-rar-compressed:
+              schema: { $ref: '#/components/schemas/BinaryFile' }
+            application/x-7z-compressed:
+              schema: { $ref: '#/components/schemas/BinaryFile' }
+            application/pdf:
+              schema: { $ref: '#/components/schemas/BinaryFile' }
+            application/epub+zip:
+              schema: { $ref: '#/components/schemas/BinaryFile' }
+            application/octet-stream:
+              schema: { $ref: '#/components/schemas/BinaryFile' }
+        '400': { $ref: '#/components/responses/OpdsBadRequest' }
+        '401': { $ref: '#/components/responses/OpdsUnauthorized' }
+        '403': { $ref: '#/components/responses/OpdsForbidden' }
+        '404': { $ref: '#/components/responses/OpdsNotFound', description: 章节或源文件不存在、目录中没有图片，或 OPDS 已停用。 }
+
+  /api/opds/chapter/{chapterId}/page/{page}:
+    get:
+      operationId: getOpdsChapterPage
+      tags: [OPDS]
+      summary: 逐页读取章节图片
+      description: |
+        Smanga 的页码从 1 开始。图片目录可直接读取。ZIP 可在首次访问时解压，RAR 和 7z 使用已有解压缓存。PDF 通过章节下载接口读取。
+      security: [{ OpdsBasic: [] }]
+      parameters:
+        - $ref: '#/components/parameters/ChapterId'
+        - name: page
+          in: path
+          required: true
+          description: 图片页码，从 1 开始。
+          schema: { type: integer, minimum: 1 }
+        - name: width
+          in: query
+          description: 最大图片宽度，单位为像素。有效时等比缩小并转为 JPEG，缩图失败时返回原图。
+          schema: { type: integer, minimum: 1, maximum: 9999 }
+          example: 1200
+      responses:
+        '200':
+          description: 原图或 JPEG 缩图。
+          headers:
+            Cache-Control:
+              schema: { type: string, example: 'public, max-age=3600' }
+          content:
+            image/*:
+              schema: { $ref: '#/components/schemas/BinaryFile' }
+        '400': { $ref: '#/components/responses/OpdsBadRequest' }
+        '401': { $ref: '#/components/responses/OpdsUnauthorized' }
+        '403': { $ref: '#/components/responses/OpdsForbidden' }
+        '404': { $ref: '#/components/responses/OpdsNotFound', description: 章节或图片不可用、页码越界，或 OPDS 已停用。 }
+
 components:
   securitySchemes:
     UserToken:
@@ -257,14 +1438,132 @@ components:
       in: header
       name: token
       description: 填入当前实例的 `POST /api/login` 响应中的 `data.token` 原值。
+    OpdsBasic:
+      type: http
+      scheme: basic
+      description: 使用当前 Smanga 实例的用户名和密码。适用于全部 `/api/opds` 路由。
+
+  parameters:
+    OpdsPage:
+      name: page
+      in: query
+      description: 目录页码，从 1 开始。每页数量由 `smanga.json` 中的 `opds.pageSize` 决定，默认 30。
+      schema: { type: integer, minimum: 1, default: 1 }
+    Page:
+      name: page
+      in: query
+      description: 页码，从 1 开始。
+      schema: { type: integer, minimum: 1 }
+    PageSize:
+      name: pageSize
+      in: query
+      description: 每页条数，分页时与 `page` 一起传入。
+      schema: { type: integer, minimum: 1 }
+    UserId:
+      name: userId
+      in: path
+      required: true
+      description: 用户 ID。
+      schema: { $ref: '#/components/schemas/PositiveId' }
+    MediaId:
+      name: mediaId
+      in: path
+      required: true
+      description: 媒体库 ID。
+      schema: { $ref: '#/components/schemas/PositiveId' }
+    MangaId:
+      name: mangaId
+      in: path
+      required: true
+      description: 漫画 ID。
+      schema: { $ref: '#/components/schemas/PositiveId' }
+    ChapterId:
+      name: chapterId
+      in: path
+      required: true
+      description: 章节 ID。
+      schema: { $ref: '#/components/schemas/PositiveId' }
+    ChapterOrder:
+      name: order
+      in: query
+      description: 排序字段可用 `id`、`number`、`name`、`createTime` 或 `updateTime`。追加 `Desc` 表示降序。
+      schema: { type: string }
+      example: number
+    DeleteFile:
+      name: deleteFile
+      in: query
+      description: 传 `true` 时请求同时清理源文件。
+      schema: { type: boolean, default: false }
+    Purge:
+      name: purge
+      in: query
+      description: 传 `true` 时入队执行永久清理。
+      schema: { type: boolean, default: false }
 
   responses:
+    OpdsNavigationFeed:
+      description: Atom 导航目录 XML，条目链接到下一级目录或搜索。
+      headers:
+        Cache-Control:
+          schema: { type: string, example: no-cache }
+      content:
+        'application/atom+xml;profile=opds-catalog;kind=navigation':
+          schema: { type: string }
+    OpdsAcquisitionFeed:
+      description: Atom 列表 XML，包含结果数量、起始索引、适用时的翻页链接，以及漫画或章节条目。
+      headers:
+        Cache-Control:
+          schema: { type: string, example: no-cache }
+      content:
+        'application/atom+xml;profile=opds-catalog;kind=acquisition':
+          schema: { type: string }
+    OpdsCover:
+      description: 封面二进制图片，根据扩展名返回媒体类型。
+      headers:
+        Cache-Control:
+          schema: { type: string, example: 'public, max-age=86400' }
+      content:
+        image/*:
+          schema: { $ref: '#/components/schemas/BinaryFile' }
+    OpdsUnauthorized:
+      description: 缺少或未通过 HTTP Basic Auth 认证。
+      headers:
+        WWW-Authenticate:
+          schema: { type: string, example: 'Basic realm="smanga-opds", charset="UTF-8"' }
+      content:
+        text/plain:
+          schema: { type: string, example: Unauthorized }
+    OpdsBadRequest:
+      description: 无效的媒体库 ID、漫画 ID、章节 ID 或页码。
+      content:
+        text/plain:
+          schema: { type: string, example: invalid params }
+    OpdsForbidden:
+      description: 当前账户无权访问资源所属的媒体库。
+      content:
+        text/plain:
+          schema: { type: string, example: Forbidden }
+    OpdsNotFound:
+      description: 所请求的目录、条目、文件或图片不存在，或 OPDS 已停用。
+      content:
+        text/plain:
+          schema: { type: string }
     Unauthorized:
       description: 缺少 token、token 失效或找不到对应用户。
       content:
         application/json:
           schema: { $ref: '#/components/schemas/ApiError' }
           example: { code: 1, message: 用户信息失效, status: token error }
+    AdminUnauthorized:
+      description: 缺少有效 token，或用户角色不是管理员。全局中间件会返回 HTTP 401。
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiError' }
+          examples:
+            missingToken:
+              value: { code: 1, message: 用户信息失效, status: token error }
+            adminRequired:
+              value: { code: 1, message: 无权限操作, status: permisson error }
     Forbidden:
       description: 当前用户无权访问该媒体库或执行该操作。
       content:
@@ -277,11 +1576,182 @@ components:
         application/json:
           schema: { $ref: '#/components/schemas/ApiError' }
           example: { code: 422, message: 参数校验失败, status: validation_error }
+    ResourceNotFound:
+      description: 指定记录不存在或不可用。
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiError' }
+    CleanupConflict:
+      description: 请求与已有清理任务冲突，或当前存储不支持该源文件清理操作。
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiError' }
+    OperationFailed:
+      description: 服务端执行操作失败。
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiError' }
+    Message:
+      description: 操作结果。
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/MessageEnvelope' }
+    DeleteQueued:
+      description: HTTP 202 表示清理任务已入队或已存在。响应体的 `code` 为 200，`taskIds` 中的 ID 为字符串。
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/MessageEnvelope'
+              - required: [taskIds]
+                properties:
+                  taskIds: { type: array, items: { $ref: '#/components/schemas/QueueTaskId' } }
+          example: { code: 200, message: 永久清理已加入队列, taskIds: ['42'] }
+    UserResult:
+      description: 返回用户记录。
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/DataEnvelope'
+              - properties:
+                  data: { $ref: '#/components/schemas/UserRecord' }
+    UserLookup:
+      description: 用户记录。指定用户不存在时返回 `null`。
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/DataEnvelope'
+              - properties:
+                  data:
+                    anyOf:
+                      - $ref: '#/components/schemas/UserRecord'
+                      - { type: 'null' }
+    MediaResult:
+      description: 返回媒体库记录。
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/DataEnvelope'
+              - properties:
+                  data: { $ref: '#/components/schemas/Media' }
+    MediaLookup:
+      description: 媒体库记录。未找到启用的记录时返回 `null`。
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/DataEnvelope'
+              - properties:
+                  data:
+                    anyOf:
+                      - $ref: '#/components/schemas/Media'
+                      - { type: 'null' }
+    MangaResult:
+      description: 返回漫画记录。
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/DataEnvelope'
+              - properties:
+                  data: { $ref: '#/components/schemas/Manga' }
+    ChapterResult:
+      description: 返回章节记录。
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/DataEnvelope'
+              - properties:
+                  data: { $ref: '#/components/schemas/Chapter' }
+    FirstChapterLookup:
+      description: 返回排序后的第一章。没有可用章节时返回 `null`。
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/DataEnvelope'
+              - properties:
+                  data:
+                    anyOf:
+                      - $ref: '#/components/schemas/Chapter'
+                      - { type: 'null' }
+    ReaderImage:
+      description: 文件二进制内容。阅读器兼容接口以 `image/jpeg` 或 `application/octet-stream` 响应。
+      content:
+        image/jpeg:
+          schema: { $ref: '#/components/schemas/BinaryFile' }
+        application/octet-stream:
+          schema: { $ref: '#/components/schemas/BinaryFile' }
+    BadImageRequest:
+      description: 请求的图片不存在、上传缺少图片、图片标识无效或格式不受支持。
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ImageError' }
+    ImageAccessDenied:
+      description: 用户无权访问图片所属媒体库。
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ImageError' }
+    ImageNotFound:
+      description: 图片、对应记录或所请求的缓存不存在。
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ImageError' }
+    ImageUnavailable:
+      description: 图片暂时无法读取。
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ImageError' }
 
   schemas:
     PositiveId:
       type: integer
       minimum: 1
+    IdList:
+      type: array
+      items: { $ref: '#/components/schemas/PositiveId' }
+    BatchIdList:
+      type: array
+      items: { $ref: '#/components/schemas/PositiveId', maximum: 2147483647 }
+    IdCsv:
+      type: string
+      pattern: '^[1-9][0-9]*(,[1-9][0-9]*)*$'
+      examples: ['1,2,3']
+    QueueTaskId:
+      type: string
+      pattern: '^[1-9][0-9]*$'
+      examples: ['42']
+    BinaryFile:
+      type: string
+      format: binary
+    MessageEnvelope:
+      type: object
+      required: [code, message]
+      properties:
+        code: { const: 200 }
+        message: { type: string }
+    DataEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/MessageEnvelope'
+        - required: [data]
+          properties:
+            data: {}
+    ListEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/MessageEnvelope'
+        - required: [list, count]
+          properties:
+            list: { type: array, items: {} }
+            count: { type: integer, minimum: 0 }
+    CountResult:
+      type: object
+      required: [count]
+      properties:
+        count: { type: integer, minimum: 0 }
     ApiError:
       type: object
       required: [code, message]
@@ -293,6 +1763,89 @@ components:
           description: 错误详情，可以是错误文本或参数校验错误列表。
           type: [string, array]
           items: { type: object }
+    ImageError:
+      type: object
+      required: [message]
+      properties:
+        code: { type: integer }
+        message: { type: string }
+        error: { type: string }
+    UserIdentity:
+      type: object
+      required: [userId, userName, header, role, mediaPermit]
+      properties:
+        userId: { $ref: '#/components/schemas/PositiveId' }
+        userName: { type: string }
+        header: { type: [string, 'null'], description: 头像相对路径。 }
+        role: { type: [string, 'null'], examples: [admin, user] }
+        mediaPermit: { type: [string, 'null'], examples: [all, limit] }
+    UserRecord:
+      allOf:
+        - $ref: '#/components/schemas/UserIdentity'
+        - properties:
+            nickName: { type: [string, 'null'] }
+            passWord: { type: string, description: 管理接口返回的密码摘要。 }
+            userConfig: { description: 用户偏好配置。SQLite 使用字符串存储，其他数据库使用 JSON。 }
+            createTime: { type: string, format: date-time }
+            updateTime: { type: string, format: date-time }
+    UserCredentialsAndPermissions:
+      type: object
+      properties:
+        userName: { type: string }
+        passWord: { type: string, format: password }
+        role: { type: string, examples: [user, admin] }
+        mediaPermit: { type: string, examples: [limit, all] }
+        mediaLimit:
+          type: array
+          items:
+            type: object
+            required: [mediaId]
+            properties:
+              mediaId: { $ref: '#/components/schemas/PositiveId' }
+              permit: { type: boolean, description: 是否授予对该媒体库的访问权限。 }
+    MediaInput:
+      type: object
+      properties:
+        mediaName: { type: string, minLength: 1 }
+        mediaType: { type: integer }
+        isCloudMedia: { type: integer, examples: [0, 1] }
+        directoryFormat: { type: integer }
+        sourceWebsite: { type: string }
+        browseType: { type: string, examples: [flow] }
+        direction: { type: integer }
+        removeFirst: { type: integer }
+    Media:
+      type: object
+      required: [mediaId, mediaName, mediaType]
+      properties:
+        mediaId: { $ref: '#/components/schemas/PositiveId' }
+        mediaName: { type: string }
+        mediaType: { type: integer }
+        mediaRating: { type: string }
+        mediaCover: { type: [string, 'null'] }
+        sourceWebsite: { type: [string, 'null'] }
+        isCloudMedia: { type: integer }
+        directoryFormat: { type: integer }
+        browseType: { type: string }
+        direction: { type: integer }
+        removeFirst: { type: integer }
+        deleteFlag: { type: integer, enum: [0, 1] }
+        createTime: { type: string, format: date-time }
+        updateTime: { type: string, format: date-time }
+        mangaCount: { type: integer, minimum: 0, description: 列表中包含的启用漫画数量。 }
+        _count:
+          type: object
+          description: 列表接口返回的原始关联计数。
+          properties:
+            mangas: { type: integer, minimum: 0 }
+        availability: { $ref: '#/components/schemas/MediaAvailability' }
+    MediaAvailability:
+      type: object
+      required: [status, unavailablePaths, unknownPaths]
+      properties:
+        status: { type: string, enum: [available, partial, unavailable, unknown, unmonitored] }
+        unavailablePaths: { type: integer, minimum: 0 }
+        unknownPaths: { type: integer, minimum: 0 }
     Availability:
       type: object
       required: [status, code, message]
@@ -373,6 +1926,59 @@ components:
         tagColor: { type: string }
         userId: { type: [integer, 'null'] }
         description: { type: [string, 'null'] }
+        createTime: { type: string, format: date-time }
+        updateTime: { type: string, format: date-time }
+    Chapter:
+      type: object
+      required: [chapterId, mangaId, mediaId, pathId, chapterName, chapterPath, chapterType]
+      properties:
+        chapterId: { $ref: '#/components/schemas/PositiveId' }
+        mangaId: { $ref: '#/components/schemas/PositiveId' }
+        mediaId: { $ref: '#/components/schemas/PositiveId' }
+        pathId: { $ref: '#/components/schemas/PositiveId' }
+        chapterName: { type: string }
+        chapterPath: { type: string }
+        chapterType: { type: string, examples: [img, pdf, zip] }
+        chapterCover: { type: [string, 'null'] }
+        chapterNumber: { type: [string, 'null'], examples: ['001'] }
+        browseType: { type: string }
+        subTitle: { type: [string, 'null'] }
+        picNum: { type: [integer, 'null'] }
+        deleteFlag: { type: integer, enum: [0, 1] }
+        createTime: { type: string, format: date-time }
+        updateTime: { type: string, format: date-time }
+    ChapterListItem:
+      allOf:
+        - $ref: '#/components/schemas/Chapter'
+        - required: [latests, latest]
+          properties:
+            latests:
+              type: array
+              items: { $ref: '#/components/schemas/ChapterProgress' }
+            latest:
+              anyOf:
+                - $ref: '#/components/schemas/ChapterProgress'
+                - { type: 'null' }
+            manga:
+              type: object
+              description: 分页结果中的漫画阅读设置。
+              properties:
+                browseType: { type: string }
+                removeFirst: { type: integer }
+                direction: { type: integer }
+            removeFirst: { type: integer, description: 分页结果中的漫画首图设置。 }
+            direction: { type: integer, description: 分页结果中的漫画阅读方向。 }
+    ChapterProgress:
+      type: object
+      required: [latestId, page, mangaId, chapterId, userId]
+      properties:
+        latestId: { $ref: '#/components/schemas/PositiveId' }
+        page: { type: integer }
+        count: { type: [integer, 'null'] }
+        finish: { type: integer, enum: [0, 1] }
+        mangaId: { $ref: '#/components/schemas/PositiveId' }
+        chapterId: { $ref: '#/components/schemas/PositiveId' }
+        userId: { $ref: '#/components/schemas/PositiveId' }
         createTime: { type: string, format: date-time }
         updateTime: { type: string, format: date-time }
     ChapterImages:
