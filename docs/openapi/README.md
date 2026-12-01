@@ -6,7 +6,9 @@
 - `/openapi.json` 是供 Swagger UI 或其他工具读取的 OpenAPI 规范。
 - `openapi.yaml` 是文档源文件。接口参数、响应或鉴权变更时，同步更新这里。开发中保存 YAML 后刷新 `/docs` 即可看到更新。
 
-当前覆盖登录、用户、媒体库、漫画、章节、图片和 OPDS。批量清理、元数据刷新和扫描的 HTTP 状态及任务返回值见对应接口。
+文档覆盖已注册的 `/api` 路径和请求方法，按功能分组，包括书签、收藏、解压缓存、阅读历史、阅读进度、任务、共享、同步、Tracker 和 P2P。在 `/docs` 中可按分组名称筛选。Adonis 随 `GET` 注册的 `HEAD` 合并计入对应 `GET` 操作。
+
+运行 `node ace test unit --files openapi_routes` 可检查文档与路由表是否一致。`/history/{id}`、`/latest/{id}` 和 `/manga-tag/{id}` 的 ID 含义由请求方法决定，见各操作的路径参数说明。
 
 ## 在线试调鉴权
 

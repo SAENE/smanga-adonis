@@ -165,6 +165,7 @@
         dom_id: '#swagger-ui',
         url: '/openapi.json',
         validatorUrl: null,
+        filter: true,
         plugins: [docsSessionPlugin],
         onComplete: () => { void restoreDocsSession() },
       })
