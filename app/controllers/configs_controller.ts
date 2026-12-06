@@ -1,7 +1,7 @@
 import type { HttpContext } from '@adonisjs/core/http'
 import { promises as fs } from 'fs'
 import { join } from 'path'
-import { path_config, get_config } from '#utils/index'
+import { path_config, get_config, normalizeImageCompressionConfig } from '#utils/index'
 import { create_scan_cron } from '#services/cron_service'
 import p2pIdentityService from '#services/p2p/p2p_identity_service'
 import p2pHeartbeatService from '#services/p2p/p2p_heartbeat_service'
@@ -19,11 +19,13 @@ export default class ConfigsController {
   public async get({ request, response }: HttpContext) {
     const user = (request as any).user
     const config = get_config()
+    config.imageCompress = normalizeImageCompressionConfig(config.imageCompress)
 
     // 非管理员只返回基础配置，隐藏敏感信息
     if (user?.role !== 'admin') {
       const safeConfig = {
         compress: config.compress,
+        imageCompress: { enabled: config.imageCompress.enabled },
         scan: { auto: config.scan?.auto, interval: config.scan?.interval },
       }
       return response.json({ code: 200, message: '', data: safeConfig })
@@ -39,6 +41,21 @@ export default class ConfigsController {
     }
     const { key, value } = await setConfigValidator.validate(request.all())
     let config = get_config()
+
+    if (key.startsWith('imageCompress.')) {
+      const field = key.slice('imageCompress.'.length)
+      const current = normalizeImageCompressionConfig(config.imageCompress)
+      const booleanField = field === 'enabled' || field === 'cacheEnabled'
+      const max = field === 'concurrency' ? 32 : field === 'cacheMaxMB' ? 1024 * 1024 : 0
+      const number = typeof value === 'string' || typeof value === 'number' ? Number(value) : NaN
+      const valid = booleanField
+        ? [true, false, 1, 0, '1', '0', 'true', 'false'].includes(value)
+        : Number.isSafeInteger(number) && number > 0 && number <= max
+      if (!valid) {
+        return response.status(422).json({ code: 422, message: '图片压缩配置无效' })
+      }
+      config.imageCompress = normalizeImageCompressionConfig({ ...current, [field]: value })
+    }
 
     if (key === 'scan.interval') {
       config.scan.interval = value

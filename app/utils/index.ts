@@ -156,6 +156,28 @@ export function get_config() {
   return config
 }
 
+const imageCompressionDefaults = {
+  enabled: 1,
+  cacheEnabled: 1,
+  cacheMaxMB: 1024,
+  concurrency: 2,
+}
+
+export function normalizeImageCompressionConfig(config?: Record<string, unknown>) {
+  const disabledValues: unknown[] = [false, 0, '0', 'false']
+  const switchValue = (value: unknown) => Number(!disabledValues.includes(value))
+  const positiveInteger = (value: unknown, fallback: number, max: number) => {
+    const number = typeof value === 'string' || typeof value === 'number' ? Number(value) : NaN
+    return Number.isSafeInteger(number) && number > 0 && number <= max ? number : fallback
+  }
+  return {
+    enabled: switchValue(config?.enabled ?? imageCompressionDefaults.enabled),
+    cacheEnabled: switchValue(config?.cacheEnabled ?? imageCompressionDefaults.cacheEnabled),
+    cacheMaxMB: positiveInteger(config?.cacheMaxMB, imageCompressionDefaults.cacheMaxMB, 1024 * 1024),
+    concurrency: positiveInteger(config?.concurrency, imageCompressionDefaults.concurrency, 32),
+  }
+}
+
 export function set_config(config: object) {
   if (platform === 'win32' || platform === 'darwin') {
     fs.writeFileSync(

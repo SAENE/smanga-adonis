@@ -43,6 +43,12 @@
     "limit": 1000,
     "clearCron": "0 0 0 1 * *"
   },
+  "imageCompress": {
+    "enabled": 1,
+    "cacheEnabled": 1,
+    "cacheMaxMB": 1024,
+    "concurrency": 2
+  },
   "queue": {
     "driver": "sql",
     "attempts": 3,
