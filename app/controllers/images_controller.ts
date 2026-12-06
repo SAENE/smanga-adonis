@@ -1,29 +1,56 @@
-import { is_img, path_poster } from '#utils/index'
+import { get_config, is_img, normalizeImageCompressionConfig, path_poster } from '#utils/index'
 import type { HttpContext } from '@adonisjs/core/http'
 import fs from 'fs'
 import path from 'path'
 import { imageFileBodyValidator, uploadImageBodyValidator } from '#validators/image'
+import { compressReaderImage, readerImageContentType } from '#services/reader_image_service'
 
 export default class ImagesController {
   public async index({ request, response }: HttpContext) {
-    const { file } = await imageFileBodyValidator.validate(request.all())
+    const { file, profile = 'original' } = await imageFileBodyValidator.validate(request.all())
 
     // 由于书签等图片可能为不规则路径,因此不进行路径权限校验
     // 检查文件是否存在
-    if (!fs.existsSync(file)) {
+    const stat = await fs.promises.stat(file).catch(() => null)
+    if (!stat?.isFile()) {
       return response.status(400).json({
         message: '图片路径错误',
         error: 'image error.',
       })
     }
 
-    let fileType = 'image/jpeg'
-    if (is_img(file) === false) {
-      fileType = 'application/octet-stream'
+    response.header('Cache-Control', 'private, no-cache')
+    if (profile !== 'original') {
+      const config = normalizeImageCompressionConfig(get_config().imageCompress)
+      const converted = await compressReaderImage(file, stat, profile, config)
+      if (converted) {
+        response.header('Content-Type', 'image/webp')
+        response.header('X-Content-Type-Options', 'nosniff')
+        response.header('X-Image-Compressed', '1')
+        response.header('X-Image-Cache', converted.cache)
+        return Buffer.isBuffer(converted.body)
+          ? response.send(converted.body)
+          : response.stream(converted.body)
+      }
     }
 
+    const original = await fs.promises.open(file, 'r')
+    const signature = Buffer.alloc(16)
+    try {
+      await original.read(signature, 0, signature.length, 0)
+    } catch (error) {
+      await original.close()
+      throw error
+    }
+    const fileType = readerImageContentType(file, signature)
     response.header('Content-Type', fileType)
-    response.stream(fs.createReadStream(file))
+    response.header('X-Content-Type-Options', 'nosniff')
+    response.header('X-Image-Compressed', '0')
+    response.header('X-Image-Cache', 'bypass')
+    if (fileType === 'image/svg+xml' || fileType === 'application/pdf') {
+      response.header('Content-Security-Policy', 'sandbox')
+    }
+    return response.stream(original.createReadStream({ start: 0 }))
   }
 
   /**

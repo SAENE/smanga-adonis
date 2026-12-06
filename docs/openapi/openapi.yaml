@@ -1114,6 +1114,10 @@ paths:
           required: true
           description: 使用章节图片接口返回的服务器文件路径。
           schema: { type: string, minLength: 1 }
+        - name: profile
+          in: query
+          description: 阅读画质档位。压缩不可用时返回原图。
+          schema: { type: string, enum: [original, high, balanced, compact], default: original }
       responses:
         '200': { $ref: '#/components/responses/ReaderImage' }
         '400': { $ref: '#/components/responses/BadImageRequest' }
@@ -1133,6 +1137,7 @@ paths:
               required: [file]
               properties:
                 file: { type: string, minLength: 1, description: 章节图片接口返回的服务器文件路径。 }
+                profile: { type: string, enum: [original, high, balanced, compact], default: original }
       responses:
         '200': { $ref: '#/components/responses/ReaderImage' }
         '400': { $ref: '#/components/responses/BadImageRequest' }
@@ -9740,9 +9745,22 @@ components:
                       - $ref: '#/components/schemas/Chapter'
                       - { type: 'null' }
     ReaderImage:
-      description: 文件二进制内容。阅读器兼容接口以 `image/jpeg` 或 `application/octet-stream` 响应。
+      description: 原图或压缩后的 WebP 图像，媒体类型与返回内容一致。
+      headers:
+        X-Image-Compressed:
+          description: 1 表示压缩图，0 表示原图。
+          schema: { type: string, enum: ['0', '1'] }
+        X-Image-Cache:
+          description: 图片压缩磁盘缓存状态。
+          schema: { type: string, enum: [hit, miss, bypass] }
       content:
         image/jpeg:
+          schema: { $ref: '#/components/schemas/BinaryFile' }
+        image/png:
+          schema: { $ref: '#/components/schemas/BinaryFile' }
+        image/gif:
+          schema: { $ref: '#/components/schemas/BinaryFile' }
+        image/webp:
           schema: { $ref: '#/components/schemas/BinaryFile' }
         application/octet-stream:
           schema: { $ref: '#/components/schemas/BinaryFile' }
