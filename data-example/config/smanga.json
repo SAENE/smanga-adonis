@@ -45,6 +45,7 @@
   },
   "imageCompress": {
     "enabled": 1,
+    "defaultProfile": "balanced",
     "cacheEnabled": 1,
     "cacheMaxMB": 1024,
     "concurrency": 2

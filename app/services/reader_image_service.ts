@@ -4,9 +4,8 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { Semaphore } from 'async-mutex'
 import { openCachedCover } from '#services/cover_cache_service'
-import { normalizeImageCompressionConfig, path_poster } from '#utils/index'
+import { normalizeImageCompressionConfig, path_poster, type ImageProfile } from '#utils/index'
 import { sharp } from '#utils/sharp'
-import type { ImageProfile } from '#validators/image'
 
 const profiles = {
   high: { width: 1600, quality: 85 },

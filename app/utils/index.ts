@@ -156,8 +156,16 @@ export function get_config() {
   return config
 }
 
+export const imageProfiles = ['original', 'high', 'balanced', 'compact'] as const
+export type ImageProfile = (typeof imageProfiles)[number]
+
+export function isImageProfile(value: unknown): value is ImageProfile {
+  return imageProfiles.some((profile) => profile === value)
+}
+
 const imageCompressionDefaults = {
   enabled: 1,
+  defaultProfile: 'balanced' as ImageProfile,
   cacheEnabled: 1,
   cacheMaxMB: 1024,
   concurrency: 2,
@@ -172,6 +180,9 @@ export function normalizeImageCompressionConfig(config?: Record<string, unknown>
   }
   return {
     enabled: switchValue(config?.enabled ?? imageCompressionDefaults.enabled),
+    defaultProfile: isImageProfile(config?.defaultProfile)
+      ? config.defaultProfile
+      : imageCompressionDefaults.defaultProfile,
     cacheEnabled: switchValue(config?.cacheEnabled ?? imageCompressionDefaults.cacheEnabled),
     cacheMaxMB: positiveInteger(config?.cacheMaxMB, imageCompressionDefaults.cacheMaxMB, 1024 * 1024),
     concurrency: positiveInteger(config?.concurrency, imageCompressionDefaults.concurrency, 32),
