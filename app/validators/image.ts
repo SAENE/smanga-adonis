@@ -1,7 +1,5 @@
 import vine from '@vinejs/vine'
-
-export const imageProfiles = ['original', 'high', 'balanced', 'compact'] as const
-export type ImageProfile = (typeof imageProfiles)[number]
+import { imageProfiles } from '#utils/index'
 
 export const imageFileBodyValidator = vine.compile(
   vine.object({

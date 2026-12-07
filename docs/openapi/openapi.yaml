@@ -7353,7 +7353,7 @@ paths:
       operationId: getServeConfig
       tags: [ 配置 ]
       summary: 读取服务配置
-      description: 需要管理员权限。
+      description: 管理员可读取完整配置。其他已登录用户可读取基础配置和图片压缩的开关与默认画质。
       responses:
         "200":
           description: 请求成功。
@@ -7369,12 +7369,18 @@ paths:
                         type: object
                         properties:
                           compress: {}
+                          imageCompress:
+                            type: object
+                            properties:
+                              enabled: { type: integer, enum: [0, 1] }
+                              defaultProfile: { type: string, enum: [original, high, balanced, compact], default: balanced }
+                            required: [ enabled, defaultProfile ]
                           scan:
                             type: object
                             properties:
                               auto: {}
                               interval: {}
-                        required: [ compress ]
+                        required: [ imageCompress ]
                     required: [ code, message, data ]
                   - type: object
                     properties:
@@ -7391,7 +7397,7 @@ paths:
       operationId: putServeConfig
       tags: [ 配置 ]
       summary: 更新单项服务配置
-      description: 需要管理员权限。
+      description: 需要管理员权限。`imageCompress.defaultProfile` 接受 `original`、`high`、`balanced` 或 `compact`。
       requestBody:
         required: true
         content:
@@ -7402,6 +7408,7 @@ paths:
                 key: { type: string, minLength: 1 }
                 value: {}
               required: [ key ]
+            example: { key: imageCompress.defaultProfile, value: balanced }
       responses:
         "200":
           description: 请求成功。
