@@ -1,6 +1,8 @@
 import { activeManga, activeChapter } from '#services/library_visibility'
 import type { HttpContext } from '@adonisjs/core/http'
 import prisma from '#start/prisma'
+import type { Prisma, PrismaClient } from '@prisma/client'
+import { order_params } from '#utils/index'
 import { resolveLibraryFiles } from '#services/library_file_response'
 import {
   listCollectValidator,
@@ -16,132 +18,154 @@ import {
   isCollectChapterParamValidator,
 } from '#validators/collect'
 
+function collectionOrder(order: string | undefined, kind: 'manga' | 'chapter'): Prisma.collectOrderByWithRelationInput[] {
+  const primary = order_params(order || '', kind)
+  return [
+    Object.keys(primary).length ? { [kind]: primary } : { updateTime: 'desc' },
+    { collectId: 'desc' },
+  ]
+}
+
 export default class CollectsController {
+  constructor(private readonly db: PrismaClient = prisma) {}
+
   public async index({ request, response }: HttpContext) {
     const { userId } = request as any
-    const collect = await prisma.collect.findMany({ where: { userId, manga: activeManga, OR: [{ chapterId: null }, { chapter: activeChapter }] } })
+    const { summary } = request.qs()
+    const collect = await this.db.collect.findMany({
+      where: {
+        userId,
+        manga: activeManga,
+        OR: [{ chapterId: null }, { chapter: activeChapter }],
+      },
+      ...(summary === 'true' || summary === true
+        ? { select: { collectId: true, collectType: true, mangaId: true, chapterId: true } as const }
+        : {}),
+    })
     return response.json({ code: 200, message: '', list: collect, count: collect.length })
   }
 
   public async mangas({ request, response }: HttpContext) {
     const { userId } = request as any
-    const { page, pageSize } = await listCollectValidator.validate(request.qs())
+    const { page, pageSize, order } = await listCollectValidator.validate(request.qs())
 
     const where = { userId, collectType: 'manga', manga: activeManga }
-    const queryParams = {
-      where,
-      include: {
-        manga: {
-          select: {
-            mangaId: true,
-            mangaName: true,
-            mangaCover: true,
-            pathId: true,
-            mediaId: true,
-            browseType: true,
-            removeFirst: true,
-            describe: true,
+    const pagination = page && pageSize ? { skip: (page - 1) * pageSize, take: pageSize } : undefined
+    const [list, total] = await Promise.all([
+      this.db.collect.findMany({
+        where,
+        ...pagination,
+        orderBy: collectionOrder(order, 'manga'),
+        include: {
+          manga: {
+            select: {
+              mangaId: true,
+              mangaName: true,
+              mangaCover: true,
+              pathId: true,
+              mediaId: true,
+              browseType: true,
+              removeFirst: true,
+              describe: true,
+              updateTime: true,
+              chapterCount: true,
+            },
           },
         },
-      },
-      ...(page && pageSize && { skip: (page - 1) * pageSize, take: pageSize }),
-    }
-
-    const [list, count] = await Promise.all([
-      prisma.collect.findMany(queryParams),
-      prisma.collect.count({ where }),
+      }),
+      pagination ? this.db.collect.count({ where }) : undefined,
     ])
+    const count = total ?? list.length
+    if (!list.length) return response.json({ code: 200, message: '', list, count })
 
-    // 批量统计未观看章节数
-    const mangaIds = list.map((item: any) => item.mangaId).filter(Boolean)
-    const [chapterCounts, historyCounts] = await Promise.all([
-      prisma.chapter.groupBy({
+    const mangaIds = [...new Set(list.map(({ mangaId }) => mangaId))]
+    const [chapterCounts, historyCounts, mangas] = await Promise.all([
+      this.db.chapter.groupBy({
         by: ['mangaId'],
-        where: { mangaId: { in: mangaIds } },
+        where: { mangaId: { in: mangaIds }, deleteFlag: 0 },
         _count: { chapterId: true },
       }),
-      prisma.history.groupBy({
+      this.db.history.groupBy({
         by: ['mangaId', 'chapterId'],
-        where: { mangaId: { in: mangaIds }, userId },
+        where: { mangaId: { in: mangaIds }, userId, chapter: { deleteFlag: 0 } },
       }),
+      resolveLibraryFiles(list.map(({ manga }) => manga)),
     ])
 
-    const chapterCountMap = new Map(
-      chapterCounts.map((item: any) => [item.mangaId, item._count.chapterId])
-    )
+    const chapterCountMap = new Map(chapterCounts.map(item => [item.mangaId, item._count.chapterId]))
     const historyCountMap = new Map<number, number>()
-    for (const item of historyCounts) {
-      historyCountMap.set(item.mangaId, (historyCountMap.get(item.mangaId) || 0) + 1)
+    for (const { mangaId } of historyCounts) {
+      historyCountMap.set(mangaId, (historyCountMap.get(mangaId) ?? 0) + 1)
     }
 
-    list.forEach((manga: any) => {
-      const total = chapterCountMap.get(manga.mangaId) || 0
-      const watched = historyCountMap.get(manga.mangaId) || 0
-      manga.unWatched = total - watched
-    })
-
-    const mangas = await resolveLibraryFiles(list.map(item => item.manga))
     return response.json({
       code: 200,
       message: '',
-      list: list.map((item, index) => ({ ...item, manga: mangas[index], ...mangas[index] })),
+      list: list.map((item, index) => ({
+        ...item,
+        manga: mangas[index],
+        ...mangas[index],
+        collectTime: item.updateTime,
+        unWatched: Math.max(0, (chapterCountMap.get(item.mangaId) ?? 0) - (historyCountMap.get(item.mangaId) ?? 0)),
+      })),
       count,
     })
   }
 
   public async chapters({ request, response }: HttpContext) {
     const { userId } = request as any
-    const { page, pageSize } = await listCollectValidator.validate(request.qs())
+    const { page, pageSize, order } = await listCollectValidator.validate(request.qs())
 
     const where = { userId, collectType: 'chapter', chapter: activeChapter }
-    const queryParams = {
-      where,
-      include: {
-        chapter: {
-          select: {
-            chapterId: true,
-            chapterName: true,
-            chapterCover: true,
-            pathId: true,
+    const pagination = page && pageSize ? { skip: (page - 1) * pageSize, take: pageSize } : undefined
+    const [list, total] = await Promise.all([
+      this.db.collect.findMany({
+        where,
+        ...pagination,
+        orderBy: collectionOrder(order, 'chapter'),
+        include: {
+          chapter: {
+            select: {
+              chapterId: true,
+              chapterName: true,
+              chapterCover: true,
+              pathId: true,
+              updateTime: true,
+            },
+          },
+          manga: {
+            select: {
+              mediaId: true,
+              mangaId: true,
+              browseType: true,
+              removeFirst: true,
+              describe: true,
+            },
           },
         },
-        manga: {
-          select: {
-            mediaId: true,
-            mangaId: true,
-            browseType: true,
-            removeFirst: true,
-            describe: true,
-          },
-        },
-      },
-      ...(page && pageSize && { skip: (page - 1) * pageSize, take: pageSize }),
-    }
-
-    const [list, count] = await Promise.all([
-      prisma.collect.findMany(queryParams),
-      prisma.collect.count({ where }),
+      }),
+      pagination ? this.db.collect.count({ where }) : undefined,
     ])
+    const count = total ?? list.length
+    if (!list.length) return response.json({ code: 200, message: '', list, count })
 
-    // 批量查询 latest 记录
-    const chapterIds = list.map((item: any) => item.chapterId).filter(Boolean)
-    const latests = chapterIds.length
-      ? await prisma.latest.findMany({
-          where: { userId, chapterId: { in: chapterIds } },
-        })
-      : []
-    const latestMap = new Map(latests.map((l: any) => [l.chapterId, l]))
+    const chapterIds = list.flatMap(({ chapterId }) => chapterId === null ? [] : [chapterId])
+    const [latests, chapters] = await Promise.all([
+      chapterIds.length ? this.db.latest.findMany({ where: { userId, chapterId: { in: chapterIds } } }) : [],
+      resolveLibraryFiles(list.map(({ chapter }) => chapter)),
+    ])
+    const latestMap = new Map(latests.map(latest => [latest.chapterId, latest]))
 
-    list.forEach((chapter: any) => {
-      chapter.latest = chapter.chapterId ? latestMap.get(chapter.chapterId) || null : null
-    })
-
-    const chapters = await resolveLibraryFiles(list.map(item => item.chapter))
     return response.json({
       code: 200,
       message: '',
       list: list.map((item, index) => ({
-        ...item, chapter: chapters[index], ...chapters[index], ...item.manga,
+        ...item,
+        chapter: chapters[index],
+        ...chapters[index],
+        ...item.manga,
+        latest: item.chapterId ? latestMap.get(item.chapterId) ?? null : null,
+        collectTime: item.updateTime,
       })),
       count,
     })

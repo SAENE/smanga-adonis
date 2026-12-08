@@ -1935,6 +1935,8 @@ paths:
       tags: [ 收藏 ]
       summary: 查询收藏列表
       description: 查询当前用户的全部收藏记录。
+      parameters:
+        - { name: summary, in: query, schema: { type: boolean }, description: 为 true 时仅返回 collectId、collectType、mangaId 和 chapterId。 }
       responses:
         "200":
           description: 请求成功。
@@ -4724,7 +4726,9 @@ paths:
       operationId: getTag
       tags: [ 标签 ]
       summary: 查询标签列表
+      description: 无页码或 nopage 为 true 时返回全部可见标签，并按可见漫画数降序排列。
       parameters:
+        - { name: nopage, in: query, schema: { type: boolean } }
         - { name: page, in: query, schema: { type: integer, exclusiveMinimum: 0 } }
         - { name: pageSize, in: query, schema: { type: integer, exclusiveMinimum: 0 } }
         - { name: order, in: query, schema: { type: string } }
@@ -10159,6 +10163,7 @@ components:
         tagId: { $ref: '#/components/schemas/PositiveId' }
         tagName: { type: string }
         tagColor: { type: string }
+        mangaCount: { type: integer, description: 当前用户可见且未归档的关联漫画数。 }
         userId: { type: [integer, 'null'] }
         description: { type: [string, 'null'] }
         createTime: { type: string, format: date-time }

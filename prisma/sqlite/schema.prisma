@@ -52,6 +52,7 @@ model chapter {
   meta          meta[]
 
   @@unique([mangaId, chapterName], map: "oname")
+  @@index([mangaId, deleteFlag], map: "idxChapterMangaActive")
 }
 
 /// This model or at least one of its fields has comments in the database, and requires an additional setup for migrations
@@ -71,6 +72,9 @@ model collect {
   user        user     @relation(fields: [userId], references: [userId])
 
   @@unique([userId, collectType, mangaId, chapterId], map: "uniqueMangaChapter")
+  @@index([userId, collectType, updateTime], map: "idxCollectUserTypeUpdate")
+  @@index([mangaId], map: "idxCollectMangaId")
+  @@index([chapterId], map: "idxCollectChapterId")
 }
 
 /// This model or at least one of its fields has comments in the database, and requires an additional setup for migrations
@@ -107,6 +111,8 @@ model history {
   chapter     chapter  @relation(fields: [chapterId], references: [chapterId])
   manga       manga    @relation(fields: [mangaId], references: [mangaId])
   user        user     @relation(fields: [userId], references: [userId])
+
+  @@index([userId, mangaId, chapterId], map: "idxHistoryUserMangaChapter")
 }
 
 /// This model or at least one of its fields has comments in the database, and requires an additional setup for migrations
@@ -223,6 +229,7 @@ model mangaTag {
 
   @@unique([mangaId, tagId], map: "uniqueMangaTag")
   @@map("mangaTag")
+  @@index([tagId, mangaId], map: "idxMangaTagTagManga")
 }
 
 /// This model or at least one of its fields has comments in the database, and requires an additional setup for migrations

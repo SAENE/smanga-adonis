@@ -52,6 +52,7 @@ model chapter {
   meta          meta[]
 
   @@unique([mangaId, chapterName], map: "unique-name")
+  @@index([mangaId, deleteFlag], map: "idxChapterMangaActive")
 }
 
 /// This model or at least one of its fields has comments in the database, and requires an additional setup for migrations
@@ -71,6 +72,9 @@ model collect {
   updateTime  DateTime @default(now()) @updatedAt
 
   @@unique([userId, collectType, mangaId, chapterId], map: "uniqueMangaChapter")
+  @@index([userId, collectType, updateTime], map: "idxCollectUserTypeUpdate")
+  @@index([mangaId], map: "idxCollectMangaId")
+  @@index([chapterId], map: "idxCollectChapterId")
 }
 
 /// This model or at least one of its fields has comments in the database, and requires an additional setup for migrations
@@ -107,6 +111,8 @@ model history {
   browseType  String   @default("flow")
   createTime  DateTime @default(now())
   updateTime  DateTime @default(now()) @updatedAt
+
+  @@index([userId, mangaId, chapterId], map: "idxHistoryUserMangaChapter")
 }
 
 /// This model or at least one of its fields has comments in the database, and requires an additional setup for migrations
@@ -222,6 +228,7 @@ model mangaTag {
   updateTime DateTime @default(now()) @updatedAt
 
   @@unique([mangaId, tagId], map: "unique-mangaTag")
+  @@index([tagId, mangaId], map: "idxMangaTagTagManga")
 }
 
 /// This model or at least one of its fields has comments in the database, and requires an additional setup for migrations
