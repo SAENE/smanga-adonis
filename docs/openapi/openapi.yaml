@@ -7470,7 +7470,7 @@ paths:
       operationId: putServeConfig
       tags: [ 配置 ]
       summary: 更新服务配置
-      description: 仅管理员。封面和阅读压缩支持单字段键或整个子对象。封面 cacheEpoch 由缓存操作更新。
+      description: 仅管理员。封面和阅读压缩支持单字段键或整个子对象。封面 cacheEpoch 由缓存操作更新。浏览封面使用 coverCompress。旧 compress.poster 写入不再生效。
       requestBody:
         required: true
         content:

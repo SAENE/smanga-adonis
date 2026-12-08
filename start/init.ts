@@ -62,7 +62,6 @@ const defaultConfig = {
     sync: 1,
     auto: 0,
     saveDuration: 100,
-    poster: 300,
     bookmark: 300,
     autoClear: 2,
     limit: 1000,
