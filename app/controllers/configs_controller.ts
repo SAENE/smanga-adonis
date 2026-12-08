@@ -18,6 +18,7 @@ export default class ConfigsController {
   public async get({ request, response }: HttpContext) {
     const user = (request as any).user
     const config = get_config()
+    const { poster: _legacyPoster, ...compress } = config.compress ?? {}
     const imageCompress = normalizeImageCompressionConfig(config.imageCompress)
     const coverCompress = normalizeCoverCompressionConfig(config.coverCompress)
     const { enabled, defaultProfile, customWidth, customQuality } = imageCompress
@@ -26,7 +27,7 @@ export default class ConfigsController {
     // 非管理员只返回基础配置，隐藏敏感信息
     if (user?.role !== 'admin') {
       const safeConfig = {
-        compress: config.compress,
+        compress,
         imageCompress: { enabled, defaultProfile, customWidth, customQuality },
         coverCompress: publicCover,
         scan: { auto: config.scan?.auto, interval: config.scan?.interval },
@@ -37,7 +38,7 @@ export default class ConfigsController {
     return response.json({
       code: 200,
       message: '',
-      data: { ...config, imageCompress, coverCompress },
+      data: { ...config, compress, imageCompress, coverCompress },
     })
   }
 
@@ -52,6 +53,7 @@ export default class ConfigsController {
   private async setConfig({ request, response }: Pick<HttpContext, 'request' | 'response'>) {
     const { key, value } = await setConfigValidator.validate(request.all())
     let config = get_config()
+    delete config.compress?.poster
 
     const [scope, field] = key.split('.')
     if (scope === 'imageCompress' || scope === 'coverCompress') {
@@ -110,10 +112,6 @@ export default class ConfigsController {
 
     if (key === 'scan.createMediaPoster') {
       config.scan.createMediaPoster = value
-    }
-
-    if (key === 'compress.poster') {
-      config.compress.poster = value
     }
 
     if (key === 'compress.bookmark') {

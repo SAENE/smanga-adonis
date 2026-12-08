@@ -1,25 +1,19 @@
+import { findScannedMangaCover, prepareScannedChapterCover } from '#services/scanned_cover_service'
 import * as fs from 'fs'
 import * as path from 'path'
 import prisma from '#start/prisma'
 import { purgeChapter } from '#services/library_delete_service'
 import { Prisma } from '@prisma/client'
 import {
-  copiedPosterPath,
   path_cache,
   is_img,
   get_config,
-  first_image,
   is_directory,
-  extensions,
   metaImgKeys,
   find_smanga_meta_folder,
 } from '#utils/index'
 import { S } from '../utils/convertText.js'
-import { extract_cover, extract_metadata } from '#utils/unzip'
-import { Unrar } from '#utils/unrar'
-import { Un7z } from '#utils/un7z'
-import { TaskPriority } from '../type/index.js'
-import { addTask } from '#services/queue_service'
+import { extract_metadata } from '#utils/unzip'
 import { error_log, insert_manga_scan_log } from '#utils/log'
 import { path as sqlPathType, media as sqlMediaType } from '@prisma/client'
 import { metaKeyType } from '../type/index.js'
@@ -1023,111 +1017,32 @@ export default class ScanMangaJob {
    * @returns 封面路径
    */
   async chapter_poster(dir: string) {
-    const posterName = copiedPosterPath('chapter', this.chapterRecord.chapterId)
-    // 压缩目标图片大小
-    const maxSizeKB = get_config()?.compress?.poster || 300
-    // 是否在压缩包内找到封面
-    let hasPosterInZip = false
-    // 源封面
-    let sourcePoster = ''
-    // 检索平级目录封面图片
-    const dirOutExt = dir.replace(/(.cbr|.cbz|.zip|.7z|.epub|.rar|.pdf)$/i, '')
+    const cover = await prepareScannedChapterCover({
+      dir,
+      metadataDir: this.smangaMetaFolder,
+      cloud: this.isCloudMedia,
+      chapterType: this.chapterRecord.chapterType,
+      chapterId: this.chapterRecord.chapterId,
+      taskName: `scan_path_${this.pathId}`,
+      cacheDirectory: this.cachePath,
+      libraryPath: this.libraryPath,
+    })
+    if (!cover) return ''
 
-    if (this.isCloudMedia) {
-      const metaChapterCover = this.smangaMetaFolder && path.join(this.smangaMetaFolder, 'chapter-cover.jpg')
-      // 同级别目录封面
-      const sidePoster = dirOutExt + '.jpg'
-      // 漫画文件夹内部封面
-      const picPath = path.join(dir, 'cover.jpg')
-
-      if (fs.existsSync(metaChapterCover)) {
-        sourcePoster = metaChapterCover
-      } else if (fs.existsSync(sidePoster)) {
-        sourcePoster = sidePoster
-      } else if (fs.existsSync(picPath)) {
-        sourcePoster = picPath
-      } else {
-        // 这几种都没有,网盘库不再检测其他封面
-        return ''
-      }
-    }
-
-    if (!this.isCloudMedia && !sourcePoster) {
-      const extensions = ['.png', '.PNG', '.jpg', '.jpeg', '.JPG', '.webp', '.WEBP']
-      extensions.some((ext) => {
-        const picPath = dirOutExt + ext
-        if (fs.existsSync(picPath)) {
-          sourcePoster = picPath
-          return true
-        }
-      })
-    }
-
-    // 都没有找到返回空
-    if (!this.isCloudMedia && !sourcePoster && this.chapterRecord.chapterType === 'img') {
-      sourcePoster = first_image(dir)
-    }
-
-    if (
-      !this.isCloudMedia &&
-      !sourcePoster &&
-      ['zip', 'rar', '7z'].includes(this.chapterRecord.chapterType)
-    ) {
-      // 解压缩获取封面
-      const cachePoster = `${this.cachePath}/smanga_cache_${this.chapterRecord.chapterId}.jpg`
-
-      if (this.chapterRecord.chapterType === 'zip') {
-        hasPosterInZip = await extract_cover(dir, cachePoster)
-        if (hasPosterInZip) {
-          sourcePoster = cachePoster
-        }
-      } else if (this.chapterRecord.chapterType === 'rar') {
-        const unrar = new Unrar(dir, cachePoster)
-        hasPosterInZip = await unrar.extract_first_image_order(dir, cachePoster)
-        if (hasPosterInZip) {
-          sourcePoster = cachePoster
-        }
-      } else if (this.chapterRecord.chapterType === '7z') {
-        const un7z = new Un7z(dir, cachePoster)
-        const image = await un7z.first_image_7z(dir, this.cachePath)
-        if (image) {
-          hasPosterInZip = true
-          sourcePoster = `${this.cachePath}/${image}`
-        }
-        // 7z
-      }
-    }
-
-    // 未找到封面
-    if (!sourcePoster) return ''
-
-    // 网盘封面只登记来源，由读图请求生成本地缩略图。
-    const copyPoster =
-      !this.isCloudMedia && (hasPosterInZip || fs.statSync(sourcePoster).size > maxSizeKB * 1024)
-
-    // 写入漫画与章节封面
-    const storedSourcePoster = this.libraryPath.toStoredDataPath(sourcePoster)
     await prisma.chapter.update({
       where: { chapterId: this.chapterRecord.chapterId },
-      data: { chapterCover: copyPoster ? posterName : storedSourcePoster },
+      data: { chapterCover: cover.stored },
     })
-    this.chapterRecord.chapterCover = copyPoster ? posterName : storedSourcePoster
+    this.chapterRecord.chapterCover = cover.stored
 
     if (!this.mangaRecord.mangaCover) {
-      // 直接使用update的返回值会丢失id 才用补充赋值的形式补全数据
       await prisma.manga.update({
         where: { mangaId: this.mangaRecord.mangaId },
-        data: { mangaCover: copyPoster ? posterName : storedSourcePoster },
+        data: { mangaCover: cover.stored },
       })
-      this.mangaRecord.mangaCover = copyPoster ? posterName : storedSourcePoster
+      this.mangaRecord.mangaCover = cover.stored
     }
-
-    // 复制封面到poster目录 使用单独任务队列
-    if (copyPoster) {
-      await this.copy_poster(sourcePoster, posterName, maxSizeKB)
-    }
-
-    return copyPoster ? posterName : sourcePoster
+    return cover.file
   }
 
   /**
@@ -1136,106 +1051,18 @@ export default class ScanMangaJob {
    * @returns 封面路径
    */
   async manga_poster(dir: string) {
-    const posterName = copiedPosterPath('manga', this.mangaRecord.mangaId)
-    // 压缩目标图片大小
-    const maxSizeKB = get_config()?.compress?.poster ?? 300
-    // 源封面
-    let sourcePoster = ''
-    const dirOutExt = dir.replace(/(.cbr|.cbz|.zip|.7z|.epub|.rar|.pdf)$/i, '')
+    const source = findScannedMangaCover(dir, this.smangaMetaFolder, this.isCloudMedia)
+    if (!source) return ''
 
-    // 如果是网盘库 简化封面检索逻辑
-    if (this.isCloudMedia) {
-      // 元数据封面
-      const metaMangaCover = this.smangaMetaFolder && path.join(this.smangaMetaFolder, 'cover.jpg')
-      // 同级别目录封面
-      const sidePoster = dirOutExt + '.jpg'
-      // 漫画文件夹内部封面
-      const picPath = path.join(dir, 'cover.jpg')
-      if (fs.existsSync(metaMangaCover)) {
-        sourcePoster = metaMangaCover
-      } else if (fs.existsSync(sidePoster)) {
-        sourcePoster = sidePoster
-      } else if (fs.existsSync(picPath)) {
-        // 漫画文件夹内部封面
-        sourcePoster = picPath
-      } else {
-        // 这几样都没有 网盘库不再检测其他类型的封面
-        return ''
-      }
-    }
-
-    // 检索元数据目录封面图片
-    if (!sourcePoster && fs.existsSync(this.smangaMetaFolder)) {
-      extensions.some((ext) => {
-        const picPath = path.join(this.smangaMetaFolder, 'cover' + ext)
-        if (fs.existsSync(picPath)) {
-          sourcePoster = picPath
-          return true
-        }
-      })
-    }
-
-    // 检索平级目录封面图片
-    if (!sourcePoster) {
-      extensions.some((ext) => {
-        const picPath = dirOutExt + ext
-        if (fs.existsSync(picPath)) {
-          sourcePoster = picPath
-          return true
-        }
-      })
-    }
-
-    // 检索漫画文件夹内的封面图片
-    if (!sourcePoster && fs.existsSync(dir) && fs.statSync(dir).isDirectory()) {
-      extensions.some((ext) => {
-        const picPath = path.join(dir, 'cover' + ext)
-        if (fs.existsSync(picPath)) {
-          sourcePoster = picPath
-          return true
-        }
-      })
-    }
-
-    if (!sourcePoster) return ''
-
-    const copyPoster = !this.isCloudMedia && fs.statSync(sourcePoster).size > maxSizeKB * 1024
-
-    const storedSourcePoster = this.libraryPath.toStoredDataPath(sourcePoster)
+    const stored = this.libraryPath.toStoredDataPath(source)
     await prisma.manga.update({
       where: { mangaId: this.mangaRecord.mangaId },
-      data: { mangaCover: copyPoster ? posterName : storedSourcePoster },
+      data: { mangaCover: stored },
     })
-    this.mangaRecord.mangaCover = copyPoster ? posterName : storedSourcePoster
-
-    // 复制封面到poster目录 使用单独任务队列
-    if (copyPoster) {
-      await this.copy_poster(sourcePoster, posterName, maxSizeKB)
-    }
-
-    return copyPoster ? posterName : sourcePoster
+    this.mangaRecord.mangaCover = stored
+    return source
   }
 
-  /**
-   * 复制封面到poster目录 使用单独任务队列
-   * @param inputPath 源封面路径
-   * @param outputPath 目标封面路径
-   * @param maxSizeKB 压缩目标图片大小
-   */
-  copy_poster(inputPath: string, outputPath: string, maxSizeKB: number) {
-    return addTask({
-      taskName: `scan_path_${this.pathId}`,
-      command: 'copyPoster',
-      args: {
-        inputPath: this.libraryPath.toStoredDataPath(inputPath),
-        pathId: this.libraryPath.usesStorageRoot ? this.pathId : undefined,
-        outputPath,
-        maxSizeKB,
-      },
-      priority: TaskPriority.copyPoster,
-      timeout: 1000 * 6,
-    })
-  }
 
   /**
    * 扫描comicinfo元数据
