@@ -156,38 +156,90 @@ export function get_config() {
   return config
 }
 
-export const imageProfiles = ['original', 'high', 'balanced', 'compact'] as const
+export const imageProfiles = ['original', 'high', 'balanced', 'compact', 'custom'] as const
 export type ImageProfile = (typeof imageProfiles)[number]
+export const coverProfiles = imageProfiles
+export type CoverProfile = (typeof coverProfiles)[number]
 
 export function isImageProfile(value: unknown): value is ImageProfile {
-  return imageProfiles.some((profile) => profile === value)
+  return imageProfiles.some(profile => profile === value)
 }
 
-const imageCompressionDefaults = {
-  enabled: 1,
-  defaultProfile: 'balanced' as ImageProfile,
-  cacheEnabled: 1,
-  cacheMaxMB: 1024,
-  concurrency: 2,
+const numberFields = {
+  customWidth: [400, 3200, 1200],
+  customQuality: [40, 95, 75],
+  maxWidth: [160, 1600, 480],
+  maxHeight: [200, 2400, 720],
+  quality: [40, 95, 75],
+  cacheMaxMB: [1, 1048576, 1024],
+  concurrency: [1, 32, 2],
+  cacheEpoch: [1, Number.MAX_SAFE_INTEGER, 1],
+} as const
+
+const switchValues = [true, false, 1, 0, '1', '0', 'true', 'false']
+
+function toConfigNumber(value: unknown) {
+  return typeof value === 'string' || typeof value === 'number' ? Number(value) : NaN
+}
+
+function validConfigNumber(value: unknown, bounds: readonly [number, number, number]) {
+  const n = toConfigNumber(value)
+  return Number.isSafeInteger(n) && n >= bounds[0] && n <= bounds[1]
+}
+
+function configNumber(value: unknown, bounds: readonly [number, number, number]) {
+  return validConfigNumber(value, bounds) ? toConfigNumber(value) : bounds[2]
+}
+
+const coverCacheBudget = [64, 1048576, 1024] as const
+
+export function isCompressionSetting(scope: 'coverCompress' | 'imageCompress', field: string, value: unknown) {
+  if (field === 'enabled' || field === 'cacheEnabled') return switchValues.includes(value as never)
+  if (scope === 'coverCompress') {
+    if (field === 'profile') return isImageProfile(value)
+    if (field === 'cacheMaxMB') return validConfigNumber(value, coverCacheBudget)
+    if (field === 'maxWidth' || field === 'maxHeight' || field === 'quality') {
+      return validConfigNumber(value, numberFields[field])
+    }
+  } else {
+    if (field === 'defaultProfile') return isImageProfile(value)
+    if (field === 'cacheMaxMB' || field === 'concurrency' || field === 'customWidth' || field === 'customQuality') {
+      return validConfigNumber(value, numberFields[field])
+    }
+  }
+  return false
+}
+
+function enabledFlag(value: unknown) {
+  return Number(![false, 0, '0', 'false'].includes(value as never))
 }
 
 export function normalizeImageCompressionConfig(config?: Record<string, unknown>) {
-  const disabledValues: unknown[] = [false, 0, '0', 'false']
-  const switchValue = (value: unknown) => Number(!disabledValues.includes(value))
-  const positiveInteger = (value: unknown, fallback: number, max: number) => {
-    const number = typeof value === 'string' || typeof value === 'number' ? Number(value) : NaN
-    return Number.isSafeInteger(number) && number > 0 && number <= max ? number : fallback
-  }
   return {
-    enabled: switchValue(config?.enabled ?? imageCompressionDefaults.enabled),
-    defaultProfile: isImageProfile(config?.defaultProfile)
-      ? config.defaultProfile
-      : imageCompressionDefaults.defaultProfile,
-    cacheEnabled: switchValue(config?.cacheEnabled ?? imageCompressionDefaults.cacheEnabled),
-    cacheMaxMB: positiveInteger(config?.cacheMaxMB, imageCompressionDefaults.cacheMaxMB, 1024 * 1024),
-    concurrency: positiveInteger(config?.concurrency, imageCompressionDefaults.concurrency, 32),
+    enabled: enabledFlag(config?.enabled),
+    defaultProfile: isImageProfile(config?.defaultProfile) ? config.defaultProfile : 'balanced' as const,
+    customWidth: configNumber(config?.customWidth, numberFields.customWidth),
+    customQuality: configNumber(config?.customQuality, numberFields.customQuality),
+    cacheEnabled: enabledFlag(config?.cacheEnabled),
+    cacheMaxMB: configNumber(config?.cacheMaxMB, numberFields.cacheMaxMB),
+    concurrency: configNumber(config?.concurrency, numberFields.concurrency),
   }
 }
+
+export function normalizeCoverCompressionConfig(config?: Record<string, unknown>) {
+  return {
+    enabled: enabledFlag(config?.enabled),
+    profile: isImageProfile(config?.profile) ? config.profile : 'balanced' as const,
+    maxWidth: configNumber(config?.maxWidth, numberFields.maxWidth),
+    maxHeight: configNumber(config?.maxHeight, numberFields.maxHeight),
+    quality: configNumber(config?.quality, numberFields.quality),
+    cacheEnabled: enabledFlag(config?.cacheEnabled),
+    cacheMaxMB: configNumber(config?.cacheMaxMB, coverCacheBudget),
+    cacheEpoch: configNumber(config?.cacheEpoch, numberFields.cacheEpoch),
+  }
+}
+
+export type CoverCompressionConfig = ReturnType<typeof normalizeCoverCompressionConfig>
 
 export function set_config(config: object) {
   if (platform === 'win32' || platform === 'darwin') {

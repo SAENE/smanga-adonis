@@ -7,7 +7,7 @@ import { compressReaderImage, readerImageContentType } from '#services/reader_im
 
 export default class ImagesController {
   public async index({ request, response }: HttpContext) {
-    const { file, profile = 'original' } = await imageFileBodyValidator.validate(request.all())
+    const { file, profile = 'original', width, quality } = await imageFileBodyValidator.validate(request.all())
 
     // 由于书签等图片可能为不规则路径,因此不进行路径权限校验
     // 检查文件是否存在
@@ -22,7 +22,7 @@ export default class ImagesController {
     response.header('Cache-Control', 'private, no-cache')
     if (profile !== 'original') {
       const config = normalizeImageCompressionConfig(get_config().imageCompress)
-      const converted = await compressReaderImage(file, stat, profile, config)
+      const converted = await compressReaderImage(file, stat, profile, config, { width, quality })
       if (converted) {
         response.header('Content-Type', 'image/webp')
         response.header('X-Content-Type-Options', 'nosniff')

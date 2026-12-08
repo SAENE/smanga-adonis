@@ -43,9 +43,21 @@
     "limit": 1000,
     "clearCron": "0 0 0 1 * *"
   },
+  "coverCompress": {
+    "enabled": 1,
+    "profile": "balanced",
+    "maxWidth": 480,
+    "maxHeight": 720,
+    "quality": 75,
+    "cacheEnabled": 1,
+    "cacheMaxMB": 1024,
+    "cacheEpoch": 1
+  },
   "imageCompress": {
     "enabled": 1,
     "defaultProfile": "balanced",
+    "customWidth": 1200,
+    "customQuality": 75,
     "cacheEnabled": 1,
     "cacheMaxMB": 1024,
     "concurrency": 2
