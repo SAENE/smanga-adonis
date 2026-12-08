@@ -10,6 +10,7 @@
     "prebuild": "npm run prisma:generate",
     "build": "node ace build --ignore-ts-errors",
     "dev": "node ace serve --hmr",
+    "pretest": "npm run prisma:generate",
     "test": "node ace test",
     "lint": "eslint .",
     "format": "prettier --write .",

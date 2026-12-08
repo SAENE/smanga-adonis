@@ -7,6 +7,7 @@ import { paginationFields, csvIdsField } from './shared.js'
 export const listTagValidator = vine.compile(
   vine.object({
     ...paginationFields,
+    nopage: vine.boolean().optional(),
   })
 )
 

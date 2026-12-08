@@ -2,9 +2,8 @@ import { activeManga } from '#services/library_visibility'
 import type { HttpContext } from '@adonisjs/core/http'
 import prisma from '#start/prisma'
 import { resolveLibraryFiles } from '#services/library_file_response'
-import { Prisma } from '@prisma/client'
-import _ from 'lodash'
-import { get_config, order_params } from '#utils/index'
+import type { Prisma, PrismaClient } from '@prisma/client'
+import { order_params } from '#utils/index'
 import {
   listTagValidator,
   idParamTagValidator,
@@ -26,122 +25,51 @@ export default class TagsController {
     return true
   }
 
+  constructor(private readonly db: PrismaClient = prisma) {}
+
+  private async visibleManga(userId: number): Promise<Prisma.mangaWhereInput | null | undefined> {
+    const user = await this.db.user.findUnique({
+      where: { userId },
+      select: { role: true, mediaPermit: true },
+    })
+    if (!user) return undefined
+    if (user.role === 'admin' || user.mediaPermit === 'all') return activeManga
+
+    const permissions = await this.db.mediaPermisson.findMany({
+      where: { userId },
+      select: { mediaId: true },
+    })
+    if (!permissions.length) return null
+    return { ...activeManga, mediaId: { in: permissions.map(({ mediaId }) => mediaId) } }
+  }
+
   public async index({ request, response }: HttpContext) {
-    const { page, pageSize } = await listTagValidator.validate(request.qs())
-
-    if (page) {
-      return response.json(await this.paginate(page, pageSize ?? 10))
+    const { page, pageSize = 10, nopage } = await listTagValidator.validate(request.qs())
+    const visible = await this.visibleManga((request as any).userId)
+    if (visible === undefined) {
+      return response.status(401).json({ code: 401, message: '用户不存在', status: 'token error' })
     }
-    return await this.no_paginate({ request, response })
-  }
+    if (!visible) return response.json({ code: 200, message: '', list: [], count: 0 })
 
-  // 不分页
-  private async no_paginate({ request, response }: any) {
-    const userId = (request as any).userId
-    const user = await prisma.user.findUnique({ where: { userId } })
-    if (!user) {
-      return response
-        .status(401)
-        .json({ code: 401, message: '用户不存在', status: 'token error' })
+    const eligible = { manga: visible }
+    const where: Prisma.tagWhereInput = visible.mediaId
+      ? { OR: [{ mangaTags: { none: {} } }, { mangaTags: { some: eligible } }] }
+      : {}
+    const query = {
+      where,
+      orderBy: { tagId: 'asc' } as const,
+      include: { _count: { select: { mangaTags: { where: eligible } } } },
     }
-    const isAdmin = user.role === 'admin' || user.mediaPermit === 'all'
-    const mediaPermissons =
-      (await prisma.mediaPermisson.findMany({
-        where: { userId },
-        select: { mediaId: true },
-      })) || []
-    const mediaIds = mediaPermissons.map((item: any) => item.mediaId)
-
-    // 非管理员且无媒体库权限时返回空列表
-    if (!isAdmin && mediaIds.length === 0) {
-      return response.json({ code: 200, message: '', list: [], count: 0 })
-    }
-
-    // PostgreSQL 会将未引用的 camelCase 标识符折叠为小写，需要单独引用表名和列名。
-    const databaseClient = get_config().sql?.client
-    const isPostgreSql = databaseClient === 'postgresql' || databaseClient === 'pgsql'
-
-    let tagList: any[]
-    if (isPostgreSql) {
-      const mediaWhere = isAdmin
-        ? Prisma.sql`TRUE`
-        : Prisma.sql`manga."mediaId" IN (${Prisma.join(mediaIds)})`
-
-      tagList = await prisma.$queryRaw`SELECT
-          tag."tagId" AS "tagId",
-          MAX(tag."tagName") AS "tagName",
-          MAX(tag."tagColor") AS "tagColor",
-          MAX(tag.description) AS description,
-          MAX(tag."updateTime") AS "updateTime",
-          MAX(tag."createTime") AS "createTime",
-          MAX(manga."mangaId") AS "mangaId",
-          MAX(manga."mediaId") AS "mediaId",
-          COUNT(history."historyId")::INTEGER AS "readCount"
-      FROM
-          tag
-      LEFT JOIN
-          "mangaTag" ON tag."tagId" = "mangaTag"."tagId"
-      LEFT JOIN
-          manga ON "mangaTag"."mangaId" = manga."mangaId"
-      LEFT JOIN
-          history ON manga."mangaId" = history."mangaId"
-      WHERE
-          ${mediaWhere}
-      GROUP BY
-          tag."tagId"
-      ORDER BY
-          COUNT(history."historyId") DESC
-      `
-    } else {
-      // MySQL/SQLite 沿用各自支持的未引用标识符语法。
-      const mediaWhere = isAdmin
-        ? Prisma.sql`TRUE`
-        : Prisma.sql`manga.mediaId IN (${Prisma.join(mediaIds)})`
-
-      tagList = await prisma.$queryRaw`SELECT
-          tag.tagId,
-          MAX(tag.tagName) AS tagName,
-          MAX(tag.tagColor) AS tagColor,
-          MAX(tag.description) AS description,
-          MAX(tag.updateTime) AS updateTime,
-          MAX(tag.createTime) AS createTime,
-          MAX(manga.mangaId) AS mangaId,
-          MAX(manga.mediaId) AS mediaId,
-          COUNT(history.historyId) AS "readCount"
-      FROM 
-          tag
-      LEFT JOIN
-          mangaTag ON tag.tagId = mangaTag.tagId
-      LEFT JOIN
-          manga ON mangaTag.mangaId = manga.mangaId
-      LEFT JOIN 
-          history ON manga.mangaId = history.mangaId
-      WHERE 
-          ${mediaWhere}
-      GROUP BY 
-          tag.tagId
-      ORDER BY 
-          COUNT(history.historyId) DESC
-      `
-    }
-
-    return response.json({ code: 200, message: '', list: tagList, count: tagList.length })
-  }
-
-  // 分页
-  private async paginate(page: number, pageSize: number) {
-    const queryParams = {
-      skip: (page - 1) * pageSize,
-      take: pageSize,
-      where: {},
-    }
-
-    const [list, count] = await Promise.all([
-      prisma.tag.findMany(queryParams),
-      prisma.tag.count({ where: queryParams.where }),
+    const [rows, count] = await Promise.all([
+      this.db.tag.findMany({
+        ...query,
+        ...(page && !nopage && { skip: (page - 1) * pageSize, take: pageSize }),
+      }),
+      page && !nopage ? this.db.tag.count({ where }) : undefined,
     ])
-
-    return { code: 200, message: '', list, count }
+    const list = rows.map(({ _count, ...tag }) => ({ ...tag, mangaCount: _count.mangaTags }))
+    if (!page || nopage) list.sort((a, b) => b.mangaCount - a.mangaCount || a.tagId - b.tagId)
+    return response.json({ code: 200, message: '', list, count: count ?? list.length })
   }
 
   public async show({ params, response }: HttpContext) {
@@ -229,51 +157,39 @@ export default class TagsController {
       return response.status(400).json({ code: 400, message: 'tagIds不能为空' })
     }
 
-    const userId = (request as any).userId
-    const user = await prisma.user.findUnique({ where: { userId } })
-    if (!user) {
-      return response
-        .status(401)
-        .json({ code: 401, message: '用户不存在', status: 'token error' })
+    const visible = await this.visibleManga((request as any).userId)
+    if (visible === undefined) {
+      return response.status(401).json({ code: 401, message: '用户不存在', status: 'token error' })
     }
-    const isAdmin = user.role === 'admin' || user.mediaPermit === 'all'
-    const mediaPermissons =
-      (await prisma.mediaPermisson.findMany({
-        where: { userId },
-        select: { mediaId: true },
-      })) || []
+    if (!visible) return response.json({ code: 200, message: '', list: [], count: 0 })
 
-    // 构建 manga 排序: 查询 mangaTag 时通过嵌套的 manga 字段排序
-    const mangaOrder = order_params(order || '', 'manga')
-    const orderBy = Object.keys(mangaOrder).length > 0
-      ? { manga: mangaOrder }
-      : { manga: { updateTime: 'desc' } }
+    const matchingTags = { tagId: { in: tagIds } }
+    const where: Prisma.mangaWhereInput = { ...visible, mangaTags: { some: matchingTags } }
+    const primaryOrder = order_params(order || '', 'manga') as Prisma.mangaOrderByWithRelationInput
+    const orderBy = [Object.keys(primaryOrder).length ? primaryOrder : { updateTime: 'desc' as const }]
+    if (!primaryOrder.mangaId) orderBy.push({ mangaId: 'desc' })
 
-    const mangaTags = await prisma.mangaTag.findMany({
-      skip: (page - 1) * pageSize,
-      take: pageSize,
-      where: {
-        tagId: { in: tagIds },
-        manga: {
-          ...activeManga,
-          ...(!isAdmin && { mediaId: { in: mediaPermissons.map((item: any) => item.mediaId) } }),
+    const [rows, count] = await Promise.all([
+      this.db.manga.findMany({
+        where,
+        orderBy,
+        skip: (page - 1) * pageSize,
+        take: pageSize,
+        include: {
+          mangaTags: {
+            where: matchingTags,
+            select: { mangaTagId: true },
+            orderBy: { mangaTagId: 'asc' },
+            take: 1,
+          },
         },
-      },
-      orderBy,
-      include: {
-        manga: true,
-      },
-    })
-
-    // 去重
-    const uniqueMangaTags = _.uniqBy(mangaTags, 'mangaId')
-    const list = uniqueMangaTags.map((item) => Object.assign(item.manga, { mangaTagId: item.mangaTagId }))
-
-    return response.json({
-      code: 200,
-      message: '',
-      list: await resolveLibraryFiles(list),
-      count: list.length,
-    })
+      }),
+      this.db.manga.count({ where }),
+    ])
+    const list = rows.map(({ mangaTags, ...manga }) => ({
+      ...manga,
+      mangaTagId: mangaTags[0]?.mangaTagId,
+    }))
+    return response.json({ code: 200, message: '', list: await resolveLibraryFiles(list), count })
   }
 }

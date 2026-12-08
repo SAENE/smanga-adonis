@@ -1,0 +1,199 @@
+import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import type { HttpContext } from '@adonisjs/core/http'
+import { test } from '@japa/runner'
+import { PrismaClient } from '@prisma/client'
+import TagsController from '#controllers/tags_controller'
+import CollectsController from '#controllers/collects_controller'
+
+const migrations = './prisma/sqlite/migrations'
+const indexMigration = '20261208090000_tag_and_collect_indexes'
+const mangaTime = new Date('2025-01-01')
+const chapterTime = new Date('2025-02-01')
+const collectTime = new Date('2025-03-01')
+
+function context(userId: number, query: Record<string, unknown> = {}) {
+  return {
+    request: { userId, qs: () => query },
+    response: { json: (body: unknown) => body },
+  } as unknown as HttpContext
+}
+
+async function applyMigration(db: PrismaClient, dir: string) {
+  const sql = await readFile(path.join(migrations, dir, 'migration.sql'), 'utf8')
+  const statements = sql.replace(/\/\*[\s\S]*?\*\/|^\s*--[^\n]*/gm, '').split(';')
+  for (const text of statements) {
+    const statement = text.trim()
+    if (!statement) continue
+    if (statement === 'PRAGMA foreign_key_check') {
+      const violations = await db.$queryRawUnsafe<unknown[]>(statement)
+      if (violations.length) throw new Error('Invalid foreign keys after ' + dir)
+    } else {
+      await db.$executeRawUnsafe(statement)
+    }
+  }
+}
+
+test.group('tag and collection queries on migrated SQLite', (group) => {
+  const visibleUser = 101
+  const noPermissions = 102
+  const admin = 103
+  const mangaIds = Array.from({ length: 33 }, (_, i) => 1001 + i)
+  let db: PrismaClient
+  let tags: TagsController
+  let collects: CollectsController
+
+  group.setup(async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'smanga-list-tests-'))
+    const url = 'file:' + path.join(dir, 'fixture.db').replaceAll('\\', '/') + '?connection_limit=1'
+    db = new PrismaClient({ datasourceUrl: url })
+    try {
+      const entries = await readdir(migrations, { withFileTypes: true })
+      for (const entry of entries.filter(entry => entry.isDirectory()).map(entry => entry.name).sort()) {
+        await applyMigration(db, entry)
+      }
+      tags = new TagsController(db)
+      collects = new CollectsController(db)
+      await db.user.createMany({
+        data: [
+          { userId: visibleUser, userName: 'reader-fixture', passWord: '' },
+          { userId: noPermissions, userName: 'blocked-fixture', passWord: '' },
+          { userId: admin, userName: 'admin-fixture', passWord: '', role: 'admin' },
+        ],
+      })
+      await db.media.createMany({
+        data: [
+          { mediaId: 101, mediaName: 'Visible', mediaType: 0 },
+          { mediaId: 102, mediaName: 'Hidden', mediaType: 0 },
+        ],
+      })
+      await db.path.createMany({
+        data: [
+          { pathId: 101, mediaId: 101, pathContent: 'visible' },
+          { pathId: 102, mediaId: 102, pathContent: 'hidden' },
+          { pathId: 103, mediaId: 101, pathContent: 'archived', deleteFlag: 1 },
+        ],
+      })
+      await db.mediaPermisson.create({ data: { userId: visibleUser, mediaId: 101 } })
+      await db.manga.createMany({
+        data: mangaIds.map((mangaId, i) => ({
+          mangaId,
+          mangaName: i === 0 ? 'Zulu' : i === 1 ? 'Alpha' : `Title ${mangaId}`,
+          mangaPath: String(mangaId),
+          mediaId: i === 30 ? 102 : 101,
+          pathId: i === 30 ? 102 : i === 32 ? 103 : 101,
+          deleteFlag: i === 31 ? 1 : 0,
+          updateTime: mangaTime,
+          chapterCount: i === 0 ? 2 : 0,
+        })),
+      })
+      await db.tag.createMany({
+        data: Array.from({ length: 205 }, (_, i) => ({ tagId: i + 101, tagName: `Tag ${i + 1}` })),
+      })
+      await db.mangaTag.createMany({
+        data: [
+          ...mangaIds.map(mangaId => ({ tagId: 101, mangaId })),
+          ...mangaIds.slice(10, 20).map(mangaId => ({ tagId: 102, mangaId })),
+          { tagId: 103, mangaId: mangaIds[30] },
+        ],
+      })
+      await db.chapter.createMany({
+        data: [
+          { chapterId: 101, chapterName: 'Second', chapterPath: '2', deleteFlag: 0 },
+          { chapterId: 102, chapterName: 'First', chapterPath: '1', deleteFlag: 0 },
+          { chapterId: 103, chapterName: 'Deleted', chapterPath: '3', deleteFlag: 1 },
+        ].map(chapter => ({ ...chapter, mangaId: mangaIds[0], mediaId: 101, pathId: 101, updateTime: chapterTime })),
+      })
+      await db.history.createMany({
+        data: [101, 101, 103].map(chapterId => ({ chapterId, mangaId: mangaIds[0], userId: visibleUser, mediaId: 101 })),
+      })
+      await db.collect.createMany({
+        data: [
+          { collectType: 'manga', mangaId: mangaIds[0] },
+          { collectType: 'manga', mangaId: mangaIds[1] },
+          ...[101, 102, 103].map(chapterId => ({ collectType: 'chapter', mangaId: mangaIds[0], chapterId })),
+        ].map(row => ({ ...row, userId: visibleUser, mediaId: 101, updateTime: collectTime })),
+      })
+      await db.latest.create({ data: { chapterId: 101, mangaId: mangaIds[0], userId: visibleUser, page: 2 } })
+    } catch (error) {
+      await db.$disconnect()
+      await rm(dir, { recursive: true, force: true })
+      throw error
+    }
+    return async () => {
+      await db.$disconnect()
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('counts distinct visible manga before slicing overlapping tags into pages', async ({ assert }) => {
+    const query = { pageSize: '24', tagIds: '101,102' }
+    const first = await tags.tags_manga(context(visibleUser, { ...query, page: '1' }))
+    const second = await tags.tags_manga(context(visibleUser, { ...query, page: '2' }))
+    assert.equal(first.count, 30)
+    assert.equal(second.count, 30)
+    assert.lengthOf(first.list, 24)
+    assert.lengthOf(second.list, 6)
+    assert.deepEqual([...first.list, ...second.list].map(row => row.mangaId), mangaIds.slice(0, 30).reverse())
+    assert.isNumber(first.list[0].mangaTagId)
+    assert.notProperty(first.list[0], 'mangaTags')
+    const ascending = await tags.tags_manga(context(visibleUser, { ...query, order: 'id' }))
+    assert.equal(ascending.list[0].mangaId, mangaIds[0])
+    const blocked = await tags.tags_manga(context(noPermissions, query))
+    assert.deepEqual(blocked, { code: 200, message: '', list: [], count: 0 })
+    assert.equal((await tags.tags_manga(context(admin, query))).count, 31)
+  })
+
+  test('lists over 200 tags with scoped manga counts and keeps unassigned tags', async ({ assert }) => {
+    const unpaged = await tags.index(context(visibleUser, { nopage: 'true', page: 1, pageSize: 24 }))
+    assert.equal(unpaged.count, 204)
+    assert.lengthOf(unpaged.list, 204)
+    assert.deepEqual(unpaged.list.slice(0, 3).map(row => [row.tagId, row.mangaCount]), [[101, 30], [102, 10], [104, 0]])
+    assert.notInclude(unpaged.list.map(row => row.tagId), 103)
+    assert.equal((await tags.index(context(admin))).count, 205)
+    assert.equal((await tags.index(context(noPermissions))).count, 0)
+    const paginated = await tags.index(context(visibleUser, { page: 2, pageSize: 24 }))
+    assert.equal(paginated.count, unpaged.count)
+    assert.lengthOf(paginated.list, 24)
+  })
+
+  test('orders collections and returns cover versions independently of collection time', async ({ assert }) => {
+    const query = { page: 1, pageSize: 2, order: 'name' }
+    const mangas = await collects.mangas(context(visibleUser, query))
+    assert.deepEqual(mangas.list.map(row => row.mangaName), ['Alpha', 'Zulu'])
+    assert.deepEqual(mangas.list.map(row => row.updateTime), [mangaTime, mangaTime])
+    assert.deepEqual(mangas.list.map(row => row.collectTime), [collectTime, collectTime])
+    assert.equal(mangas.list[1].chapterCount, 2)
+    assert.equal(mangas.list[1].unWatched, 1)
+    const chapters = await collects.chapters(context(visibleUser, query))
+    assert.deepEqual(chapters.list.map(row => row.chapterName), ['First', 'Second'])
+    assert.deepEqual(chapters.list.map(row => row.updateTime), [chapterTime, chapterTime])
+    assert.deepEqual(chapters.list.map(row => row.collectTime), [collectTime, collectTime])
+    assert.equal(chapters.count, 2)
+    assert.equal(chapters.list[1].latest.page, 2)
+    const first = await collects.chapters(context(visibleUser, { page: 1, pageSize: 1, order: 'id' }))
+    assert.equal(first.list[0].chapterId, 101)
+    const tied = await collects.chapters(context(visibleUser, { page: 1, pageSize: 1 }))
+    assert.equal(tied.list[0].chapterId, 102)
+  })
+
+  test('preserves totals on empty pages and offers a compatible summary', async ({ assert }) => {
+    const outOfRange = { page: 99, pageSize: 1 }
+    for (const result of [
+      await collects.mangas(context(visibleUser, outOfRange)),
+      await collects.chapters(context(visibleUser, outOfRange)),
+    ]) assert.deepEqual(result, { code: 200, message: '', list: [], count: 2 })
+    const summary = await collects.index(context(visibleUser, { summary: 'true' }))
+    assert.equal(summary.count, 4)
+    assert.sameMembers(Object.keys(summary.list[0]), ['collectId', 'collectType', 'mangaId', 'chapterId'])
+    const full = await collects.index(context(visibleUser))
+    assert.deepEqual(full.list[0].updateTime, collectTime)
+  })
+
+  test('can replay the index migration on an already indexed database', async ({ assert }) => {
+    await applyMigration(db, indexMigration)
+    const historyIndexes = await db.$queryRaw<Array<{ name: string }>>`PRAGMA index_list('history')`
+    assert.include(historyIndexes.map(index => index.name), 'idxHistoryUserMangaChapter')
+  })
+})
