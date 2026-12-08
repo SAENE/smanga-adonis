@@ -74,6 +74,26 @@ test.group('reader image compression', () => {
     }
   })
 
+  test('uses custom defaults and includes every custom dimension in the cache key', async ({ assert }) => {
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'smanga-reader-custom-'))
+    try {
+      const file = path.join(directory, 'page.png')
+      await sharp({ create: { width: 1600, height: 2300, channels: 3, background: '#336699' } }).png().toFile(file)
+      const stat = await fs.stat(file)
+      const config = normalizeImageCompressionConfig({ customWidth: 960, customQuality: 71, cacheEnabled: 0 })
+      const base = await compressReaderImage(file, stat, 'custom', config)
+      const override = await compressReaderImage(file, stat, 'custom', config, { width: 640, quality: 80 })
+      if (!Buffer.isBuffer(base?.body) || !Buffer.isBuffer(override?.body)) throw new Error('Missing custom WebP')
+      assert.equal((await sharp(base.body).metadata()).width, 960)
+      assert.equal((await sharp(override.body).metadata()).width, 640)
+      const keys = [{ width: 960, quality: 71 }, { width: 960, quality: 80 }, { width: 640, quality: 71 }]
+        .map(spec => readerImageCacheFile(file, stat, 'custom', spec))
+      assert.equal(new Set(keys).size, 3)
+    } finally {
+      await fs.rm(directory, { recursive: true, force: true })
+    }
+  })
+
   test('preserves all frames of an animated GIF by falling back to the source', async ({ assert }) => {
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'smanga-reader-image-'))
     try {

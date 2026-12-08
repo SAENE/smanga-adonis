@@ -1117,7 +1117,9 @@ paths:
         - name: profile
           in: query
           description: 阅读画质档位。压缩不可用时返回原图。
-          schema: { type: string, enum: [original, high, balanced, compact], default: original }
+          schema: { type: string, enum: [original, high, balanced, compact, custom], default: original }
+        - { name: width, in: query, description: custom 档最大宽度，省略时采用服务端配置。, schema: { type: integer, minimum: 400, maximum: 3200 } }
+        - { name: quality, in: query, description: custom 档 WebP 质量，省略时采用服务端配置。, schema: { type: integer, minimum: 40, maximum: 95 } }
       responses:
         '200': { $ref: '#/components/responses/ReaderImage' }
         '400': { $ref: '#/components/responses/BadImageRequest' }
@@ -1137,7 +1139,9 @@ paths:
               required: [file]
               properties:
                 file: { type: string, minLength: 1, description: 章节图片接口返回的服务器文件路径。 }
-                profile: { type: string, enum: [original, high, balanced, compact], default: original }
+                profile: { type: string, enum: [original, high, balanced, compact, custom], default: original }
+                width: { type: integer, minimum: 400, maximum: 3200 }
+                quality: { type: integer, minimum: 40, maximum: 95 }
       responses:
         '200': { $ref: '#/components/responses/ReaderImage' }
         '400': { $ref: '#/components/responses/BadImageRequest' }
@@ -1241,6 +1245,42 @@ paths:
             application/json: { schema: { $ref: "#/components/schemas/ImageError" } }
         "401": { $ref: "#/components/responses/AdminUnauthorized" }
         "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/image/cover-preview:
+    post:
+      operationId: previewCoverCompression
+      tags: [ 图片 ]
+      summary: 在内存中预览封面压缩
+      description: 仅管理员。可指定漫画或在可用示例池中切换。不写入磁盘缓存。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [profile]
+              properties:
+                mangaId: { type: integer, minimum: 1 }
+                sampleOffset: { type: integer, minimum: 0 }
+                profile: { type: string, enum: [original, high, balanced, compact, custom] }
+                maxWidth: { type: integer, minimum: 160, maximum: 1600 }
+                maxHeight: { type: integer, minimum: 200, maximum: 2400 }
+                quality: { type: integer, minimum: 40, maximum: 95 }
+      responses:
+        '200':
+          description: 对比结果及示例位置。
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code: { type: integer }
+                  data: { $ref: '#/components/schemas/CoverPreview' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: 找不到可读取的受支持封面。 }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+        '429': { description: 已有预览正在生成。 }
 
   /api/image/cover/{kind}/{id}:
     post:
@@ -7352,12 +7392,42 @@ paths:
             application/json: { schema: { $ref: "#/components/schemas/ApiError" } }
 
   # 配置
+  /api/serve-config/cover-cache/refresh:
+    post:
+      operationId: updateCoverCache
+      tags: [ 配置 ]
+      summary: 后台替换更新或清空封面缓存
+      description: 仅管理员。replace 逐个替换旧缓存，clear 清空封面磁盘缓存。两者均递增 cacheEpoch。
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                mode: { type: string, enum: [replace, clear], default: replace }
+      responses:
+        '202': { $ref: '#/components/responses/CoverCacheStatusResponse' }
+        '409': { $ref: '#/components/responses/CoverCacheStatusResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/ValidationFailed' }
+        '500': { $ref: '#/components/responses/CoverCacheStatusResponse' }
+  /api/serve-config/cover-cache/status:
+    get:
+      operationId: getCoverCacheStatus
+      tags: [ 配置 ]
+      summary: 查询封面缓存更新进度
+      responses:
+        '200': { $ref: '#/components/responses/CoverCacheStatusResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
   /api/serve-config:
     get:
       operationId: getServeConfig
       tags: [ 配置 ]
       summary: 读取服务配置
-      description: 管理员可读取完整配置。其他已登录用户可读取基础配置和图片压缩的开关与默认画质。
+      description: 管理员可读取完整配置。普通用户可读取画质、尺寸、质量与封面缓存版本，不返回缓存预算。
       responses:
         "200":
           description: 请求成功。
@@ -7377,14 +7447,17 @@ paths:
                             type: object
                             properties:
                               enabled: { type: integer, enum: [0, 1] }
-                              defaultProfile: { type: string, enum: [original, high, balanced, compact], default: balanced }
-                            required: [ enabled, defaultProfile ]
+                              defaultProfile: { type: string, enum: [original, high, balanced, compact, custom], default: balanced }
+                              customWidth: { type: integer, minimum: 400, maximum: 3200 }
+                              customQuality: { type: integer, minimum: 40, maximum: 95 }
+                            required: [ enabled, defaultProfile, customWidth, customQuality ]
+                          coverCompress: { $ref: "#/components/schemas/PublicCoverCompression" }
                           scan:
                             type: object
                             properties:
                               auto: {}
                               interval: {}
-                        required: [ imageCompress ]
+                        required: [ imageCompress, coverCompress ]
                     required: [ code, message, data ]
                   - type: object
                     properties:
@@ -7400,8 +7473,8 @@ paths:
     put:
       operationId: putServeConfig
       tags: [ 配置 ]
-      summary: 更新单项服务配置
-      description: 需要管理员权限。`imageCompress.defaultProfile` 接受 `original`、`high`、`balanced` 或 `compact`。
+      summary: 更新服务配置
+      description: 仅管理员。封面和阅读压缩支持单字段键或整个子对象。封面 cacheEpoch 由缓存操作更新。
       requestBody:
         required: true
         content:
@@ -9624,6 +9697,15 @@ components:
       content:
         text/plain:
           schema: { type: string }
+    CoverCacheStatusResponse:
+      description: 封面缓存操作的当前进度。
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              code: { type: integer }
+              data: { $ref: '#/components/schemas/CoverCacheStatus' }
     Unauthorized:
       description: 缺少 token、token 失效或找不到对应用户。
       content:
@@ -10156,6 +10238,47 @@ components:
         createTime: { type: string, format: date-time }
         updateTime: { type: string, format: date-time }
         hasImageFile: { type: boolean }
+    PublicCoverCompression:
+      type: object
+      properties:
+        enabled: { type: integer, enum: [0, 1] }
+        profile: { type: string, enum: [original, high, balanced, compact, custom], default: balanced }
+        maxWidth: { type: integer, minimum: 160, maximum: 1600 }
+        maxHeight: { type: integer, minimum: 200, maximum: 2400 }
+        quality: { type: integer, minimum: 40, maximum: 95 }
+        cacheEpoch: { type: integer, minimum: 1 }
+    CoverPreview:
+      type: object
+      properties:
+        mangaId: { type: integer }
+        mangaName: { type: string }
+        sampleOffset: { type: integer }
+        total: { type: integer }
+        originalWidth: { type: integer }
+        originalHeight: { type: integer }
+        originalBytes: { type: integer }
+        originalFormat: { type: string }
+        originalDataUrl: { type: string }
+        compressedWidth: { type: integer }
+        compressedHeight: { type: integer }
+        compressedBytes: { type: integer }
+        compressedFormat: { type: string }
+        compressedDataUrl: { type: string }
+        fallbackOriginal: { type: boolean }
+    CoverCacheStatus:
+      type: object
+      properties:
+        running: { type: boolean }
+        mode: { type: [string, 'null'], enum: [replace, clear, null] }
+        total: { type: integer }
+        processed: { type: integer }
+        replaced: { type: integer }
+        skipped: { type: integer }
+        failed: { type: integer }
+        startedAt: { type: [string, 'null'], format: date-time }
+        finishedAt: { type: [string, 'null'], format: date-time }
+        cacheEpoch: { type: [integer, 'null'] }
+        error: { type: [string, 'null'] }
     Tag:
       type: object
       required: [tagId, tagName]

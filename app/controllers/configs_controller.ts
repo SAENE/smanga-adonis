@@ -1,7 +1,6 @@
 import type { HttpContext } from '@adonisjs/core/http'
-import { promises as fs } from 'fs'
-import { join } from 'path'
-import { path_config, get_config, isImageProfile, normalizeImageCompressionConfig } from '#utils/index'
+import { get_config, isCompressionSetting, normalizeCoverCompressionConfig, normalizeImageCompressionConfig } from '#utils/index'
+import { serverConfigWrites, writeServerConfig } from '#services/server_config_file'
 import { create_scan_cron } from '#services/cron_service'
 import p2pIdentityService from '#services/p2p/p2p_identity_service'
 import p2pHeartbeatService from '#services/p2p/p2p_heartbeat_service'
@@ -19,13 +18,17 @@ export default class ConfigsController {
   public async get({ request, response }: HttpContext) {
     const user = (request as any).user
     const config = get_config()
-    const { enabled, defaultProfile, ...cacheOptions } = normalizeImageCompressionConfig(config.imageCompress)
+    const imageCompress = normalizeImageCompressionConfig(config.imageCompress)
+    const coverCompress = normalizeCoverCompressionConfig(config.coverCompress)
+    const { enabled, defaultProfile, customWidth, customQuality } = imageCompress
+    const { cacheMaxMB: _budget, cacheEnabled: _cache, ...publicCover } = coverCompress
 
     // 非管理员只返回基础配置，隐藏敏感信息
     if (user?.role !== 'admin') {
       const safeConfig = {
         compress: config.compress,
-        imageCompress: { enabled, defaultProfile },
+        imageCompress: { enabled, defaultProfile, customWidth, customQuality },
+        coverCompress: publicCover,
         scan: { auto: config.scan?.auto, interval: config.scan?.interval },
       }
       return response.json({ code: 200, message: '', data: safeConfig })
@@ -34,7 +37,7 @@ export default class ConfigsController {
     return response.json({
       code: 200,
       message: '',
-      data: { ...config, imageCompress: { enabled, defaultProfile, ...cacheOptions } },
+      data: { ...config, imageCompress, coverCompress },
     })
   }
 
@@ -43,24 +46,27 @@ export default class ConfigsController {
     if (user?.role !== 'admin') {
       return response.status(403).json({ code: 403, message: '无权限', status: 'no permission' })
     }
+    return serverConfigWrites.runExclusive(() => this.setConfig({ request, response }))
+  }
+
+  private async setConfig({ request, response }: Pick<HttpContext, 'request' | 'response'>) {
     const { key, value } = await setConfigValidator.validate(request.all())
     let config = get_config()
 
-    if (key.startsWith('imageCompress.')) {
-      const field = key.slice('imageCompress.'.length)
-      const current = normalizeImageCompressionConfig(config.imageCompress)
-      const booleanField = field === 'enabled' || field === 'cacheEnabled'
-      const max = field === 'concurrency' ? 32 : field === 'cacheMaxMB' ? 1024 * 1024 : 0
-      const number = typeof value === 'string' || typeof value === 'number' ? Number(value) : NaN
-      const valid = field === 'defaultProfile'
-        ? isImageProfile(value)
-        : booleanField
-          ? [true, false, 1, 0, '1', '0', 'true', 'false'].includes(value)
-          : Number.isSafeInteger(number) && number > 0 && number <= max
-      if (!valid) {
+    const [scope, field] = key.split('.')
+    if (scope === 'imageCompress' || scope === 'coverCompress') {
+      const fields = field
+        ? (key === `${scope}.${field}` ? { [field]: value } : {})
+        : key === scope && value && typeof value === 'object' && !Array.isArray(value) ? value : {}
+      const entries = Object.entries(fields)
+      if (!entries.length || entries.some(([name, option]) => !isCompressionSetting(scope, name, option))) {
         return response.status(422).json({ code: 422, message: '图片压缩配置无效', status: 'validation failed' })
       }
-      config.imageCompress = normalizeImageCompressionConfig({ ...current, [field]: value })
+      if (scope === 'coverCompress') {
+        config.coverCompress = normalizeCoverCompressionConfig({ ...config.coverCompress, ...fields })
+      } else {
+        config.imageCompress = normalizeImageCompressionConfig({ ...config.imageCompress, ...fields })
+      }
     }
 
     if (key === 'scan.interval') {
@@ -327,9 +333,8 @@ export default class ConfigsController {
     }
 
     // 检查并创建配置文件
-    const configFile = join(path_config(), 'smanga.json')
     try {
-      await fs.writeFile(configFile, JSON.stringify(config, null, 2))
+      await writeServerConfig(config)
     } catch (err: any) {
       return response
         .status(500)

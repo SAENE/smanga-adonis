@@ -6,6 +6,8 @@ import { Semaphore } from 'async-mutex'
 import { openCachedCover } from '#services/cover_cache_service'
 import { normalizeImageCompressionConfig, path_poster, type ImageProfile } from '#utils/index'
 import { sharp } from '#utils/sharp'
+import { rasterFormats, isAnimatedPng } from '#services/image_formats'
+export { readerImageContentType } from '#services/image_formats'
 
 const profiles = {
   high: { width: 1600, quality: 85 },
@@ -13,7 +15,6 @@ const profiles = {
   compact: { width: 800, quality: 65 },
 }
 
-const rasterFormats = new Set(['jpeg', 'png', 'gif', 'webp', 'tiff', 'heif', 'avif'])
 const pending = new Map<string, Promise<Buffer | null>>()
 const encoders = new Semaphore(2)
 let encoderConcurrency = 2
@@ -22,67 +23,18 @@ let cacheBudget = 0
 
 const cacheDirectory = () => path.join(path.dirname(path_poster()), 'image-cache')
 
-const mimeTypes: Record<string, string> = {
-  '.apng': 'image/apng',
-  '.avif': 'image/avif',
-  '.bmp': 'image/bmp',
-  '.gif': 'image/gif',
-  '.heic': 'image/heic',
-  '.heif': 'image/heif',
-  '.ico': 'image/x-icon',
-  '.jpeg': 'image/jpeg',
-  '.jpg': 'image/jpeg',
-  '.jxl': 'image/jxl',
-  '.pdf': 'application/pdf',
-  '.png': 'image/png',
-  '.svg': 'image/svg+xml',
-  '.tif': 'image/tiff',
-  '.tiff': 'image/tiff',
-  '.webp': 'image/webp',
-}
+type ReaderSpec = { width: number; quality: number }
 
-const pngSignature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
-const jpegSignature = Buffer.from([0xff, 0xd8, 0xff])
-
-export function readerImageContentType(file: string, signature: Buffer) {
-  const type = signature.toString('latin1')
-  if (signature.subarray(0, jpegSignature.length).equals(jpegSignature)) return 'image/jpeg'
-  if (signature.subarray(0, pngSignature.length).equals(pngSignature)) {
-    return path.extname(file).toLowerCase() === '.apng' ? 'image/apng' : 'image/png'
-  }
-  if (/^GIF8[79]a/.test(type)) return 'image/gif'
-  if (type.startsWith('RIFF') && type.slice(8, 12) === 'WEBP') return 'image/webp'
-  if (type.startsWith('%PDF-')) return 'application/pdf'
-  return mimeTypes[path.extname(file).toLowerCase()] ?? 'application/octet-stream'
-}
-
-export function readerImageCacheFile(file: string, stat: Stats, profile: ImageProfile) {
-  const version = JSON.stringify([1, path.resolve(file), stat.mtimeMs, stat.size, stat.ino, profile])
+export function readerImageCacheFile(file: string, stat: Stats, profile: ImageProfile, spec?: ReaderSpec) {
+  const version = JSON.stringify([
+    1, path.resolve(file), stat.mtimeMs, stat.size, stat.ino, profile,
+    ...(profile === 'custom' ? [spec?.width ?? 1200, spec?.quality ?? 75] : []),
+  ])
   const key = createHash('sha256').update(version).digest('hex')
   return path.join(cacheDirectory(), `${key}.webp`)
 }
 
-// An APNG's animation control chunk precedes the first image data chunk.
-async function isAnimatedPng(file: string, size: number) {
-  const handle = await fs.open(file, 'r')
-  try {
-    const header = Buffer.alloc(8)
-    let position = 8
-    for (let chunk = 0; chunk < 64 && position + header.length <= size; chunk++) {
-      const { bytesRead } = await handle.read(header, 0, header.length, position)
-      if (bytesRead !== header.length) break
-      const type = header.toString('ascii', 4)
-      if (type === 'acTL') return true
-      if (type === 'IDAT') return false
-      position += 12 + header.readUInt32BE(0)
-    }
-    return true
-  } finally {
-    await handle.close()
-  }
-}
-
-async function encode(file: string, stat: Stats, profile: keyof typeof profiles) {
+async function encode(file: string, stat: Stats, { width, quality }: ReaderSpec) {
   const image = sharp(file, { limitInputPixels: 40_000_000 })
   try {
     const metadata = await image.metadata()
@@ -91,7 +43,6 @@ async function encode(file: string, stat: Stats, profile: keyof typeof profiles)
     }
     if (metadata.format === 'png' && await isAnimatedPng(file, stat.size)) return null
 
-    const { width, quality } = profiles[profile]
     const output = await image.rotate().resize({ width, withoutEnlargement: true }).webp({ quality }).toBuffer()
     if (output.length >= stat.size) return null
 
@@ -109,10 +60,14 @@ export async function compressReaderImage(
   stat: Stats,
   profile: Exclude<ImageProfile, 'original'>,
   config: ReturnType<typeof normalizeImageCompressionConfig>,
+  custom: Partial<ReaderSpec> = {},
 ) {
   if (!config.enabled || !/\.(?:jpe?g|png|gif|webp|tiff?|avif|heic|heif)$/i.test(file)) return null
 
-  const target = readerImageCacheFile(file, stat, profile)
+  const spec = profile === 'custom'
+    ? { width: custom.width ?? config.customWidth, quality: custom.quality ?? config.customQuality }
+    : profiles[profile]
+  const target = readerImageCacheFile(file, stat, profile, spec)
   const budget = config.cacheEnabled ? config.cacheMaxMB * 1024 * 1024 : 0
 
   if (budget) {
@@ -132,7 +87,7 @@ export async function compressReaderImage(
       encoderConcurrency = config.concurrency
     }
     job = encoders.runExclusive(async () => {
-      const output = await encode(file, stat, profile)
+      const output = await encode(file, stat, spec)
       if (output && budget >= output.length) {
         try {
           await writeCacheFile(target, output)

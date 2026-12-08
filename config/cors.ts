@@ -11,7 +11,7 @@ const corsConfig = defineConfig({
   origin: true,
   methods: ['GET', 'HEAD', 'POST', 'PUT', 'DELETE'],
   headers: true,
-  exposeHeaders: ['X-Image-Compressed', 'X-Image-Cache'],
+  exposeHeaders: ['X-Image-Compressed', 'X-Image-Cache', 'X-Cover-Cache'],
   credentials: true,
   maxAge: 90,
 })
