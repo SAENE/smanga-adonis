@@ -5008,7 +5008,8 @@ paths:
     get:
       operationId: getTagsManga
       tags: [ 标签 ]
-      summary: 查询与标签匹配的漫画
+      summary: 查询同时匹配所有指定标签的漫画
+      description: 按 AND 交集筛选用户可见的漫画。漫画必须关联 tagIds 去重后的每一个标签。
       parameters:
         - { name: page, in: query, schema: { type: integer, exclusiveMinimum: 0 } }
         - { name: pageSize, in: query, schema: { type: integer, exclusiveMinimum: 0 } }
