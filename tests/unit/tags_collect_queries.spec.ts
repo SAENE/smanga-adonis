@@ -95,7 +95,9 @@ test.group('tag and collection queries on migrated SQLite', (group) => {
         data: [
           ...mangaIds.map(mangaId => ({ tagId: 101, mangaId })),
           ...mangaIds.slice(10, 20).map(mangaId => ({ tagId: 102, mangaId })),
+          ...mangaIds.slice(30).map(mangaId => ({ tagId: 102, mangaId })),
           { tagId: 103, mangaId: mangaIds[30] },
+          { tagId: 104, mangaId: mangaIds[0] },
         ],
       })
       await db.chapter.createMany({
@@ -127,8 +129,8 @@ test.group('tag and collection queries on migrated SQLite', (group) => {
     }
   })
 
-  test('counts distinct visible manga before slicing overlapping tags into pages', async ({ assert }) => {
-    const query = { pageSize: '24', tagIds: '101,102' }
+  test('counts and pages distinct visible manga for one tag', async ({ assert }) => {
+    const query = { pageSize: '24', tagIds: '101' }
     const first = await tags.tags_manga(context(visibleUser, { ...query, page: '1' }))
     const second = await tags.tags_manga(context(visibleUser, { ...query, page: '2' }))
     assert.equal(first.count, 30)
@@ -145,11 +147,39 @@ test.group('tag and collection queries on migrated SQLite', (group) => {
     assert.equal((await tags.tags_manga(context(admin, query))).count, 31)
   })
 
+  test('pages the intersection of deduplicated tags within active and visible manga', async ({ assert }) => {
+    const query = { pageSize: '6', tagIds: '101,102,101' }
+    const first = await tags.tags_manga(context(visibleUser, { ...query, page: '1' }))
+    const second = await tags.tags_manga(context(visibleUser, { ...query, page: '2' }))
+    assert.equal(first.count, 10)
+    assert.equal(second.count, 10)
+    assert.lengthOf(first.list, 6)
+    assert.lengthOf(second.list, 4)
+    assert.deepEqual([...first.list, ...second.list].map(row => row.mangaId), mangaIds.slice(10, 20).reverse())
+    const relations = await db.mangaTag.findMany({
+      where: { mangaId: first.list[0].mangaId, tagId: { in: [101, 102] } },
+      orderBy: { mangaTagId: 'asc' },
+    })
+    assert.equal(first.list[0].mangaTagId, relations[0].mangaTagId)
+    assert.notProperty(first.list[0], 'mangaTags')
+
+    const adminResult = await tags.tags_manga(context(admin, { ...query, pageSize: '24' }))
+    assert.equal(adminResult.count, 11)
+    assert.include(adminResult.list.map(row => row.mangaId), mangaIds[30])
+    assert.notInclude(adminResult.list.map(row => row.mangaId), mangaIds[31])
+    assert.notInclude(adminResult.list.map(row => row.mangaId), mangaIds[32])
+
+    for (const tagIds of ['102,104', '101,102,103']) {
+      const empty = await tags.tags_manga(context(visibleUser, { tagIds }))
+      assert.deepEqual(empty, { code: 200, message: '', list: [], count: 0 })
+    }
+  })
+
   test('lists over 200 tags with scoped manga counts and keeps unassigned tags', async ({ assert }) => {
     const unpaged = await tags.index(context(visibleUser, { nopage: 'true', page: 1, pageSize: 24 }))
     assert.equal(unpaged.count, 204)
     assert.lengthOf(unpaged.list, 204)
-    assert.deepEqual(unpaged.list.slice(0, 3).map(row => [row.tagId, row.mangaCount]), [[101, 30], [102, 10], [104, 0]])
+    assert.deepEqual(unpaged.list.slice(0, 4).map(row => [row.tagId, row.mangaCount]), [[101, 30], [102, 10], [104, 1], [105, 0]])
     assert.notInclude(unpaged.list.map(row => row.tagId), 103)
     assert.equal((await tags.index(context(admin))).count, 205)
     assert.equal((await tags.index(context(noPermissions))).count, 0)

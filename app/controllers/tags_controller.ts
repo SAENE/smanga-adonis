@@ -164,7 +164,9 @@ export default class TagsController {
     if (!visible) return response.json({ code: 200, message: '', list: [], count: 0 })
 
     const matchingTags = { tagId: { in: tagIds } }
-    const where: Prisma.mangaWhereInput = { ...visible, mangaTags: { some: matchingTags } }
+    const where: Prisma.mangaWhereInput = {
+      AND: [visible, ...tagIds.map(tagId => ({ mangaTags: { some: { tagId } } }))],
+    }
     const primaryOrder = order_params(order || '', 'manga') as Prisma.mangaOrderByWithRelationInput
     const orderBy = [Object.keys(primaryOrder).length ? primaryOrder : { updateTime: 'desc' as const }]
     if (!primaryOrder.mangaId) orderBy.push({ mangaId: 'desc' })
