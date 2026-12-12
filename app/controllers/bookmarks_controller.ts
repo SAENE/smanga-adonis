@@ -1,5 +1,6 @@
 import { activeChapter } from '#services/library_visibility'
 import type { HttpContext } from '@adonisjs/core/http'
+import type { Prisma, PrismaClient } from '@prisma/client'
 import path from 'node:path'
 import prisma from '#start/prisma'
 import { compressImageToSize } from '../utils/sharp.js'
@@ -18,25 +19,30 @@ const BOOKMARK_FILE_PREFIX = 'smanga_bookmark_'
 type OrderBy = Record<string, 'asc' | 'desc'>
 
 export default class BookmarksController {
+  constructor(private readonly db: PrismaClient = prisma) {}
+
   public async index({ request, response }: HttpContext) {
     const { userId } = request as any
     // 入参统一由 vine 校验与类型转换 (page/pageSize/chapterId 自动转 number)
-    const { page, pageSize, chapterId, order } = await listBookmarkValidator.validate(
+    const { page, pageSize, chapterId, order, keyword } = await listBookmarkValidator.validate(
       request.qs()
     )
 
     const orderBy = this.build_order_by(order)
-
-    let listResponse = null
-    if (page) {
-      listResponse = await this.paginate(
-        userId, chapterId, page, pageSize ?? 10, orderBy
-      )
-    } else {
-      listResponse = await this.no_paginate(userId, chapterId, orderBy)
+    const where: Prisma.bookmarkWhereInput = {
+      ...(chapterId && { chapterId }),
+      chapter: activeChapter,
+      userId,
+    }
+    if (keyword) {
+      const isPostgres = ['pgsql', 'postgresql'].includes(get_config().sql.client)
+      where.manga = { mangaName: { contains: keyword, ...(isPostgres && { mode: 'insensitive' as const }) } }
     }
 
-    return response.json(listResponse)
+    const result = page
+      ? await this.paginate(where, userId, page, pageSize ?? 10, orderBy)
+      : await this.no_paginate(where, orderBy)
+    return response.json(result)
   }
 
   // 构造 orderBy,默认按 createTime 倒序
@@ -50,37 +56,25 @@ export default class BookmarksController {
   }
 
   // 不分页
-  private async no_paginate(userId: number, chapterId: number | undefined, orderBy: OrderBy) {
-    const where = {
-      ...(chapterId && { chapterId }),
-      chapter: activeChapter,
-      userId,
-    }
-
-    const list = await prisma.bookmark.findMany({ where, orderBy })
+  private async no_paginate(where: Prisma.bookmarkWhereInput, orderBy: OrderBy) {
+    const list = await this.db.bookmark.findMany({ where, orderBy })
 
     return { code: 200, message: '', list, count: list.length }
   }
 
   // 分页
   private async paginate(
+    where: Prisma.bookmarkWhereInput,
     userId: number,
-    chapterId: number | undefined,
     page: number,
     pageSize: number,
     orderBy: OrderBy
   ) {
-    const where = {
-      ...(chapterId && { chapterId }),
-      chapter: activeChapter,
-      userId,
-    }
-
     const queryParams = {
       skip: (page - 1) * pageSize,
       take: pageSize,
       where,
-      orderBy,
+      orderBy: [orderBy, { bookmarkId: 'desc' as const }],
       include: {
         chapter: { select: { chapterName: true } },
         manga: { select: { mangaName: true } },
@@ -88,8 +82,8 @@ export default class BookmarksController {
     }
 
     const [list, count] = await Promise.all([
-      prisma.bookmark.findMany(queryParams),
-      prisma.bookmark.count({ where }),
+      this.db.bookmark.findMany(queryParams),
+      this.db.bookmark.count({ where }),
     ])
 
     // 批量查询 latest, 避免 N+1
@@ -101,7 +95,7 @@ export default class BookmarksController {
       )
     )
     const latests = chapterIds.length
-      ? await prisma.latest.findMany({
+      ? await this.db.latest.findMany({
           where: { userId, chapterId: { in: chapterIds } },
         })
       : []

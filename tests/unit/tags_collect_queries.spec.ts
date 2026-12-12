@@ -6,6 +6,8 @@ import { test } from '@japa/runner'
 import { PrismaClient } from '@prisma/client'
 import TagsController from '#controllers/tags_controller'
 import CollectsController from '#controllers/collects_controller'
+import HistoriesController from '#controllers/histories_controller'
+import BookmarksController from '#controllers/bookmarks_controller'
 
 const migrations = './prisma/sqlite/migrations'
 const indexMigration = '20261208090000_tag_and_collect_indexes'
@@ -247,5 +249,77 @@ test.group('tag and collection queries on migrated SQLite', (group) => {
     await applyMigration(db, indexMigration)
     const historyIndexes = await db.$queryRaw<Array<{ name: string }>>`PRAGMA index_list('history')`
     assert.include(historyIndexes.map(index => index.name), 'idxHistoryUserMangaChapter')
+  })
+
+  test('filters all history before counting and paging the current user’s manga', async ({ assert }) => {
+    const books = [
+      { mangaId: 2101, mangaName: 'Window % old', read: '2025-01-01', userId: visibleUser },
+      { mangaId: 2102, mangaName: 'Window % recent', read: '2025-02-01', userId: visibleUser },
+      { mangaId: 2103, mangaName: 'Window X decoy', read: '2025-03-01', userId: visibleUser },
+      { mangaId: 2104, mangaName: 'Window % another user', read: '2025-04-01', userId: noPermissions },
+    ]
+    for (const { mangaId, mangaName, read, userId } of books) {
+      const library = { mediaId: 101, pathId: 101 }
+      await db.manga.create({ data: { ...library, mangaId, mangaName, mangaPath: String(mangaId) } })
+      const { chapterId } = await db.chapter.create({ data: { ...library, mangaId, chapterName: 'Chapter', chapterPath: '1' } })
+      const record = { mangaId, chapterId, mediaId: library.mediaId, userId, createTime: new Date(read) }
+      await db.history.createMany({ data: mangaId === 2102 ? [record, record] : [record] })
+    }
+
+    const history = new HistoriesController(db)
+    const base = { page: 1, pageSize: 1, keyword: '  window %  ' }
+    const first = await history.index(context(visibleUser, base))
+    const second = await history.index(context(visibleUser, { ...base, page: 2 }))
+    assert.equal(first.count, 2)
+    assert.equal(second.count, 2)
+    assert.deepEqual(first.list.map((row) => row.mangaId), [2102])
+    assert.deepEqual(second.list.map((row) => row.mangaId), [2101])
+
+    const readSince = new Date('2025-02-01').getTime()
+    const recent = await history.index(context(visibleUser, { ...base, readSince }))
+    assert.equal(recent.count, 1)
+    assert.deepEqual(recent.list.map((row) => row.mangaId), [2102])
+    const emptyPage = await history.index(context(visibleUser, { ...base, readSince, page: 2 }))
+    assert.equal(emptyPage.count, 1)
+    assert.deepEqual(emptyPage.list, [])
+  })
+
+  test('searches all visible bookmarks before paging without grouping saved pages', async ({ assert }) => {
+    const library = { mediaId: 101, pathId: 101 }
+    const mangaId = 3101
+    await db.manga.create({ data: { ...library, mangaId, mangaName: 'Hidden Orbit', mangaPath: 'orbit' } })
+    const { chapterId } = await db.chapter.create({
+      data: { ...library, mangaId, chapterName: 'Chapter 1', chapterPath: '1' },
+    })
+    const deletedChapter = await db.chapter.create({
+      data: { ...library, mangaId, chapterName: 'Deleted chapter', chapterPath: '2', deleteFlag: 1 },
+    })
+    const saved = { userId: visibleUser, mediaId: library.mediaId, mangaId, chapterId, createTime: mangaTime }
+    await db.bookmark.createMany({ data: [
+      { ...saved, page: 3 },
+      { ...saved, page: 8 },
+      { ...saved, page: 9, userId: noPermissions },
+      { ...saved, page: 10, chapterId: deletedChapter.chapterId },
+      { ...saved, page: 11, chapterId: 101, mangaId: mangaIds[0], createTime: collectTime },
+    ] })
+    await db.latest.create({ data: { chapterId, mangaId, userId: visibleUser, page: 12 } })
+
+    const bookmarks = new BookmarksController(db)
+    const withoutFilter = await bookmarks.index(context(visibleUser, { page: 1, pageSize: 1 }))
+    assert.equal(withoutFilter.count, 3)
+    assert.equal(withoutFilter.list[0].page, 11)
+
+    const query = { pageSize: 1, keyword: '  hidden orbit  ' }
+    const first = await bookmarks.index(context(visibleUser, { ...query, page: 1 }))
+    const second = await bookmarks.index(context(visibleUser, { ...query, page: 2 }))
+    assert.equal(first.count, 2)
+    assert.equal(second.count, 2)
+    assert.deepEqual([...first.list, ...second.list].map(row => row.page), [8, 3])
+    assert.equal(first.list[0].mangaName, 'Hidden Orbit')
+    assert.equal(first.list[0].latest.page, 8)
+    assert.equal((await bookmarks.index(context(visibleUser, { keyword: query.keyword, chapterId }))).count, 2)
+    assert.deepEqual(await bookmarks.index(context(visibleUser, { ...query, page: 99 })), {
+      code: 200, message: '', list: [], count: 2,
+    })
   })
 })

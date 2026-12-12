@@ -24,6 +24,8 @@ export const listHistoryValidator = vine.compile(
     ...paginationFields,
     page: vine.number().positive(),
     pageSize: vine.number().positive(),
+    keyword: vine.string().trim().maxLength(200).optional(),
+    readSince: vine.number().withoutDecimals().min(0).max(253402300799999).optional(),
   })
 )
 

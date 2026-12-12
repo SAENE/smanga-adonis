@@ -17,6 +17,7 @@ export const listBookmarkValidator = vine.compile(
   vine.object({
     ...paginationFields,
     chapterId: vine.number().positive().optional(),
+    keyword: vine.string().trim().maxLength(200).optional(),
   })
 )
 

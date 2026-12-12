@@ -1,4 +1,5 @@
 import type { HttpContext } from '@adonisjs/core/http'
+import { Prisma, type PrismaClient } from '@prisma/client'
 import prisma from '#start/prisma'
 import { resolveLibraryFiles } from '#services/library_file_response'
 import { get_config } from '#utils/index'
@@ -14,18 +15,35 @@ import {
 
 const isPgsql = ['pgsql', 'postgresql'].includes(get_config().sql.client)
 
+type HistoryPageQuery = {
+  userId: number
+  page: number
+  pageSize: number
+  namePattern?: string
+  readSince?: Date
+}
+
 export default class HistoriesController {
+  constructor(private readonly db: PrismaClient = prisma) {}
+
   public async index({ request, response }: HttpContext) {
     const { userId } = request as any
-    const { page, pageSize } = await listHistoryValidator.validate(request.qs())
+    const { page, pageSize, keyword, readSince } = await listHistoryValidator.validate(request.qs())
+    const query: HistoryPageQuery = {
+      userId,
+      page,
+      pageSize,
+      namePattern: keyword ? `%${keyword.replace(/[!%_]/g, '!$&')}%` : undefined,
+      readSince: readSince === undefined ? undefined : new Date(readSince),
+    }
     const [list, distinct]: any = isPgsql
-      ? await this.raw_sql_select_postgres({ userId, page, pageSize })
-      : await this.raw_sql_select_mysql({ userId, page, pageSize })
+      ? await this.raw_sql_select_postgres(query)
+      : await this.raw_sql_select_mysql(query)
 
     // 批量查询 latest 记录
     const chapterIds = list.map((item: any) => Number(item.chapterId)).filter(Boolean)
     const latests = chapterIds.length
-      ? await prisma.latest.findMany({
+      ? await this.db.latest.findMany({
           where: { userId, chapterId: { in: chapterIds } },
         })
       : []
@@ -70,18 +88,21 @@ export default class HistoriesController {
     })
   }
 
-  private async raw_sql_select_postgres({
-    userId,
-    page,
-    pageSize,
-  }: {
-    userId: number
-    page: number
-    pageSize: number
-  }) {
+  private async raw_sql_select_postgres({ userId, page, pageSize, namePattern, readSince }: HistoryPageQuery) {
+    const matchingHistory = Prisma.sql`
+      FROM "history"
+      JOIN "manga" ON "history"."mangaId" = "manga"."mangaId"
+      JOIN "chapter" ON "history"."chapterId" = "chapter"."chapterId"
+      JOIN "media" ON "manga"."mediaId" = "media"."mediaId"
+      JOIN "path" ON "manga"."pathId" = "path"."pathId"
+      WHERE "history"."userId" = ${userId} AND "manga"."deleteFlag" = 0 AND "chapter"."deleteFlag" = 0
+        AND "media"."deleteFlag" = 0 AND "path"."deleteFlag" = 0
+        ${namePattern ? Prisma.sql`AND LOWER("manga"."mangaName") LIKE LOWER(${namePattern}) ESCAPE '!'` : Prisma.empty}
+        ${readSince ? Prisma.sql`AND "history"."createTime" >= ${readSince}` : Prisma.empty}
+    `
     return await Promise.all([
       // 使用MAX函数是为了在GROUP BY时选择非聚合列
-      prisma.$queryRaw`SELECT 
+      this.db.$queryRaw`SELECT
           "history"."mangaId",
           MAX("history"."chapterId") AS "chapterId",
           MAX("history"."mediaId") AS "mediaId",
@@ -92,46 +113,29 @@ export default class HistoriesController {
           MAX("manga"."pathId") AS "pathId",
           MAX("manga"."browseType") AS "browseType",
           MAX("history"."createTime") AS "createTime"
-      FROM 
-          "history"
-      JOIN 
-          "manga" ON "history"."mangaId" = "manga"."mangaId"
-      JOIN 
-          "chapter" ON "history"."chapterId" = "chapter"."chapterId"
-      JOIN "media" ON "manga"."mediaId" = "media"."mediaId"
-      JOIN "path" ON "manga"."pathId" = "path"."pathId"
-      WHERE
-          "history"."userId" = ${userId} AND "manga"."deleteFlag" = 0 AND "chapter"."deleteFlag" = 0 AND "media"."deleteFlag" = 0 AND "path"."deleteFlag" = 0
-      GROUP BY 
-          "history"."mangaId"
-      ORDER BY 
-          MAX("history"."createTime") DESC
-      LIMIT
-        ${pageSize} 
-      OFFSET
-        ${(page - 1) * pageSize}
+      ${matchingHistory}
+      GROUP BY "history"."mangaId"
+      ORDER BY MAX("history"."createTime") DESC, "history"."mangaId" DESC
+      LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}
       `,
-      prisma.$queryRaw`SELECT COUNT(DISTINCT "history"."mangaId") AS "count"
-        FROM "history"
-        JOIN "manga" ON "history"."mangaId" = "manga"."mangaId"
-        JOIN "chapter" ON "history"."chapterId" = "chapter"."chapterId"
-        JOIN "media" ON "manga"."mediaId" = "media"."mediaId"
-      JOIN "path" ON "manga"."pathId" = "path"."pathId"
-        WHERE "history"."userId" = ${userId} AND "manga"."deleteFlag" = 0 AND "chapter"."deleteFlag" = 0 AND "media"."deleteFlag" = 0 AND "path"."deleteFlag" = 0`,
+      this.db.$queryRaw`SELECT COUNT(DISTINCT "history"."mangaId") AS "count" ${matchingHistory}`,
     ])
   }
 
-  private async raw_sql_select_mysql({
-    userId,
-    page,
-    pageSize,
-  }: {
-    userId: number
-    page: number
-    pageSize: number
-  }) {
+  private async raw_sql_select_mysql({ userId, page, pageSize, namePattern, readSince }: HistoryPageQuery) {
+    const matchingHistory = Prisma.sql`
+      FROM history
+      JOIN manga ON history.mangaId = manga.mangaId
+      JOIN chapter ON history.chapterId = chapter.chapterId
+      JOIN media ON manga.mediaId = media.mediaId
+      JOIN path ON manga.pathId = path.pathId
+      WHERE history.userId = ${userId} AND manga.deleteFlag = 0 AND chapter.deleteFlag = 0
+        AND media.deleteFlag = 0 AND path.deleteFlag = 0
+        ${namePattern ? Prisma.sql`AND LOWER(manga.mangaName) LIKE LOWER(${namePattern}) ESCAPE '!'` : Prisma.empty}
+        ${readSince ? Prisma.sql`AND history.createTime >= ${readSince}` : Prisma.empty}
+    `
     return await Promise.all([
-      prisma.$queryRaw`SELECT 
+      this.db.$queryRaw`SELECT
           history.mangaId,
           MAX(history.chapterId) AS chapterId,
           MAX(history.mediaId) AS mediaId,
@@ -142,32 +146,12 @@ export default class HistoriesController {
           MAX(manga.pathId) AS pathId,
           MAX(manga.browseType) AS browseType,
           MAX(history.createTime) AS createTime
-      FROM 
-          history
-      JOIN 
-          manga ON history.mangaId = manga.mangaId
-      JOIN 
-          chapter ON history.chapterId = chapter.chapterId
-      JOIN media ON manga.mediaId = media.mediaId
-      JOIN path ON manga.pathId = path.pathId
-      WHERE
-          history.userId = ${userId} AND manga.deleteFlag = 0 AND chapter.deleteFlag = 0 AND media.deleteFlag = 0 AND path.deleteFlag = 0
-      GROUP BY 
-          history.mangaId
-      ORDER BY 
-          MAX(history.createTime) DESC
-      LIMIT
-        ${pageSize} 
-      OFFSET
-        ${(page - 1) * pageSize}
+      ${matchingHistory}
+      GROUP BY history.mangaId
+      ORDER BY MAX(history.createTime) DESC, history.mangaId DESC
+      LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}
       `,
-      prisma.$queryRaw`SELECT COUNT(DISTINCT history.mangaId) AS count
-        FROM history
-        JOIN manga ON history.mangaId = manga.mangaId
-        JOIN chapter ON history.chapterId = chapter.chapterId
-        JOIN media ON manga.mediaId = media.mediaId
-      JOIN path ON manga.pathId = path.pathId
-        WHERE history.userId = ${userId} AND manga.deleteFlag = 0 AND chapter.deleteFlag = 0 AND media.deleteFlag = 0 AND path.deleteFlag = 0`,
+      this.db.$queryRaw`SELECT COUNT(DISTINCT history.mangaId) AS count ${matchingHistory}`,
     ])
   }
 
