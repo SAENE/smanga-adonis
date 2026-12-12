@@ -106,7 +106,7 @@ test.group('cover cache', () => {
         kind: 'manga' as const, id: 1001, directory, version: 'source-v1',
         cloud: false, getSource: async () => source,
       }
-      const config = normalizeCoverCompressionConfig()
+      const config = normalizeCoverCompressionConfig({ enabled: 1 })
       const presets = [
         ['high', 600, 900, 85], ['balanced', 480, 720, 75], ['compact', 360, 540, 65],
         ['custom', 320, 480, 80],
@@ -126,7 +126,7 @@ test.group('cover cache', () => {
         assert.deepEqual(await fs.readdir(path.dirname(result.file)), [path.basename(result.file)])
         lastFile = result.file
       }
-      const epoch = normalizeCoverCompressionConfig({ cacheEpoch: 5 })
+      const epoch = normalizeCoverCompressionConfig({ enabled: 1, cacheEpoch: 5 })
       assert.notEqual(coverSettingsVersion(epoch), coverSettingsVersion(config))
       const native = await resolveCoverImage({
         ...options, strict: true, config: { ...config, profile: 'original' },
@@ -150,7 +150,7 @@ test.group('cover cache', () => {
       const gif = Buffer.concat([header, frame, frame, Buffer.from([0x3b])])
       await fs.writeFile(animated, gif)
 
-      const config = normalizeCoverCompressionConfig()
+      const config = normalizeCoverCompressionConfig({ enabled: 1 })
       const preview = await previewCover(animated, coverSpec(config))
       assert.isTrue(preview?.fallbackOriginal)
       assert.equal(preview?.compressedDataUrl, preview?.originalDataUrl)
@@ -178,7 +178,7 @@ test.group('cover cache', () => {
     try {
       const file = path.join(directory, 'cloud.png')
       await sharp({ create: { width: 1000, height: 1500, channels: 3, background: 'red' } }).png().toFile(file)
-      const config = normalizeCoverCompressionConfig()
+      const config = normalizeCoverCompressionConfig({ enabled: 1 })
       const options = { kind: 'manga' as const, id: 42, cloud: true, directory, version: 'cloud-file-v1', getSource: async () => file }
       const miss = await resolveCoverImage({ ...options, config })
       if (!('file' in miss)) throw new Error('Expected cached file')
@@ -206,7 +206,7 @@ test.group('cover cache', () => {
   test('maintenance starts asynchronously and refuses overlapping updates', async ({ assert }) => {
     let finish: () => void = () => {}
     const task = new Promise<void>(resolve => { finish = resolve })
-    const config = normalizeCoverCompressionConfig({ cacheEpoch: 9 })
+    const config = normalizeCoverCompressionConfig({ enabled: 1, cacheEpoch: 9 })
     const prepare = async () => config
     assert.isTrue(await startCoverMaintenance('replace', prepare, () => task))
     assert.isFalse(await startCoverMaintenance('clear', prepare, () => task))

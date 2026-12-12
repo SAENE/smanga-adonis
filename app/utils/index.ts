@@ -216,7 +216,7 @@ function enabledFlag(value: unknown) {
 
 export function normalizeImageCompressionConfig(config?: Record<string, unknown>) {
   return {
-    enabled: enabledFlag(config?.enabled),
+    enabled: enabledFlag(config?.enabled ?? 0),
     defaultProfile: isImageProfile(config?.defaultProfile) ? config.defaultProfile : 'balanced' as const,
     customWidth: configNumber(config?.customWidth, numberFields.customWidth),
     customQuality: configNumber(config?.customQuality, numberFields.customQuality),
@@ -228,7 +228,7 @@ export function normalizeImageCompressionConfig(config?: Record<string, unknown>
 
 export function normalizeCoverCompressionConfig(config?: Record<string, unknown>) {
   return {
-    enabled: enabledFlag(config?.enabled),
+    enabled: enabledFlag(config?.enabled ?? 0),
     profile: isImageProfile(config?.profile) ? config.profile : 'balanced' as const,
     maxWidth: configNumber(config?.maxWidth, numberFields.maxWidth),
     maxHeight: configNumber(config?.maxHeight, numberFields.maxHeight),

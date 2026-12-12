@@ -23,6 +23,15 @@ function configRequest(role: string, body: Record<string, unknown> = {}) {
 }
 
 test.group('reader image compression configuration', () => {
+  test('keeps both compression modes disabled until explicitly enabled', ({ assert }) => {
+    assert.equal(normalizeImageCompressionConfig().enabled, 0)
+    assert.equal(normalizeCoverCompressionConfig().enabled, 0)
+    assert.equal(normalizeImageCompressionConfig({ enabled: 1 }).enabled, 1)
+    assert.equal(normalizeCoverCompressionConfig({ enabled: true }).enabled, 1)
+    assert.equal(normalizeImageCompressionConfig().cacheEnabled, 1)
+    assert.equal(normalizeCoverCompressionConfig().cacheEnabled, 1)
+  })
+
   test('normalizes old and invalid defaults and preserves each supported profile', ({ assert }) => {
     assert.equal(normalizeImageCompressionConfig().defaultProfile, 'balanced')
     for (const invalid of ['', null, 5, 'default', 'BALANCED']) {

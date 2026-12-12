@@ -7442,7 +7442,7 @@ paths:
                           imageCompress:
                             type: object
                             properties:
-                              enabled: { type: integer, enum: [0, 1] }
+                              enabled: { type: integer, enum: [0, 1], default: 0 }
                               defaultProfile: { type: string, enum: [original, high, balanced, compact, custom], default: balanced }
                               customWidth: { type: integer, minimum: 400, maximum: 3200 }
                               customQuality: { type: integer, minimum: 40, maximum: 95 }
@@ -10237,7 +10237,7 @@ components:
     PublicCoverCompression:
       type: object
       properties:
-        enabled: { type: integer, enum: [0, 1] }
+        enabled: { type: integer, enum: [0, 1], default: 0 }
         profile: { type: string, enum: [original, high, balanced, compact, custom], default: balanced }
         maxWidth: { type: integer, minimum: 160, maximum: 1600 }
         maxHeight: { type: integer, minimum: 200, maximum: 2400 }

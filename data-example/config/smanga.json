@@ -43,7 +43,7 @@
     "clearCron": "0 0 0 1 * *"
   },
   "coverCompress": {
-    "enabled": 1,
+    "enabled": 0,
     "profile": "balanced",
     "maxWidth": 480,
     "maxHeight": 720,
@@ -53,7 +53,7 @@
     "cacheEpoch": 1
   },
   "imageCompress": {
-    "enabled": 1,
+    "enabled": 0,
     "defaultProfile": "balanced",
     "customWidth": 1200,
     "customQuality": 75,

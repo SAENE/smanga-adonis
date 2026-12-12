@@ -24,7 +24,7 @@ test.group('reader image compression', () => {
         .png()
         .toFile(source)
       const stat = await fs.stat(source)
-      const config = normalizeImageCompressionConfig()
+      const config = normalizeImageCompressionConfig({ enabled: 1 })
 
       for (const [profile, width] of [['balanced', 1200], ['compact', 800]] as const) {
         cacheFiles.push(readerImageCacheFile(source, stat, profile))
@@ -66,7 +66,7 @@ test.group('reader image compression', () => {
       const webp = path.join(directory, 'page.webp')
       const lossless = await sharp(tiny).webp({ lossless: true }).toBuffer()
       await fs.writeFile(webp, lossless)
-      const config = normalizeImageCompressionConfig({ cacheEnabled: 0 })
+      const config = normalizeImageCompressionConfig({ enabled: 1, cacheEnabled: 0 })
       assert.isNull(await compressReaderImage(webp, await fs.stat(webp), 'compact', config))
       await fs.unlink(webp)
     } finally {
@@ -80,7 +80,7 @@ test.group('reader image compression', () => {
       const file = path.join(directory, 'page.png')
       await sharp({ create: { width: 1600, height: 2300, channels: 3, background: '#336699' } }).png().toFile(file)
       const stat = await fs.stat(file)
-      const config = normalizeImageCompressionConfig({ customWidth: 960, customQuality: 71, cacheEnabled: 0 })
+      const config = normalizeImageCompressionConfig({ enabled: 1, customWidth: 960, customQuality: 71, cacheEnabled: 0 })
       const base = await compressReaderImage(file, stat, 'custom', config)
       const override = await compressReaderImage(file, stat, 'custom', config, { width: 640, quality: 80 })
       if (!Buffer.isBuffer(base?.body) || !Buffer.isBuffer(override?.body)) throw new Error('Missing custom WebP')
@@ -104,7 +104,7 @@ test.group('reader image compression', () => {
       const gif = Buffer.concat([gifHeader, comment, frame, frame, Buffer.from([0x3b])])
       assert.equal((await sharp(gif).metadata()).pages, 2)
       await fs.writeFile(source, gif)
-      const config = normalizeImageCompressionConfig({ cacheEnabled: 0 })
+      const config = normalizeImageCompressionConfig({ enabled: 1, cacheEnabled: 0 })
       assert.isNull(await compressReaderImage(source, await fs.stat(source), 'compact', config))
       await fs.unlink(source)
     } finally {
