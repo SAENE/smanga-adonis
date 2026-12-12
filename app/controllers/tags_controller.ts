@@ -43,8 +43,25 @@ export default class TagsController {
     return { ...activeManga, mediaId: { in: permissions.map(({ mediaId }) => mediaId) } }
   }
 
+  private async tagReadCounts(visible: Prisma.mangaWhereInput, matchingTags: Prisma.mangaTagWhereInput) {
+    const mangas = await this.db.manga.findMany({
+      where: { ...visible, mangaTags: { some: matchingTags }, historys: { some: {} } },
+      select: {
+        _count: { select: { historys: true } },
+        mangaTags: { where: matchingTags, select: { tagId: true } },
+      },
+    })
+    const counts = new Map<number, number>()
+    for (const { _count, mangaTags } of mangas) {
+      for (const { tagId } of mangaTags) {
+        counts.set(tagId, (counts.get(tagId) ?? 0) + _count.historys)
+      }
+    }
+    return counts
+  }
+
   public async index({ request, response }: HttpContext) {
-    const { page, pageSize = 10, nopage } = await listTagValidator.validate(request.qs())
+    const { page, pageSize = 10, nopage, includeReadCount } = await listTagValidator.validate(request.qs())
     const visible = await this.visibleManga((request as any).userId)
     if (visible === undefined) {
       return response.status(401).json({ code: 401, message: '用户不存在', status: 'token error' })
@@ -55,6 +72,7 @@ export default class TagsController {
     const where: Prisma.tagWhereInput = visible.mediaId
       ? { OR: [{ mangaTags: { none: {} } }, { mangaTags: { some: eligible } }] }
       : {}
+    const paginated = page && !nopage
     const query = {
       where,
       orderBy: { tagId: 'asc' } as const,
@@ -63,12 +81,19 @@ export default class TagsController {
     const [rows, count] = await Promise.all([
       this.db.tag.findMany({
         ...query,
-        ...(page && !nopage && { skip: (page - 1) * pageSize, take: pageSize }),
+        ...(paginated && { skip: (page - 1) * pageSize, take: pageSize }),
       }),
-      page && !nopage ? this.db.tag.count({ where }) : undefined,
+      paginated ? this.db.tag.count({ where }) : undefined,
     ])
-    const list = rows.map(({ _count, ...tag }) => ({ ...tag, mangaCount: _count.mangaTags }))
-    if (!page || nopage) list.sort((a, b) => b.mangaCount - a.mangaCount || a.tagId - b.tagId)
+    const readCounts = includeReadCount && rows.length
+      ? await this.tagReadCounts(visible, paginated ? { tagId: { in: rows.map(row => row.tagId) } } : {})
+      : undefined
+    const list = rows.map(({ _count, ...tag }) => ({
+      ...tag,
+      mangaCount: _count.mangaTags,
+      ...(readCounts && { readCount: readCounts.get(tag.tagId) ?? 0 }),
+    }))
+    if (!paginated) list.sort((a, b) => b.mangaCount - a.mangaCount || a.tagId - b.tagId)
     return response.json({ code: 200, message: '', list, count: count ?? list.length })
   }
 
@@ -164,7 +189,10 @@ export default class TagsController {
     if (!visible) return response.json({ code: 200, message: '', list: [], count: 0 })
 
     const matchingTags = { tagId: { in: tagIds } }
-    const where: Prisma.mangaWhereInput = { ...visible, mangaTags: { some: matchingTags } }
+    const tagFilter: Prisma.mangaWhereInput = query.match === 'intersection'
+      ? { AND: tagIds.map(tagId => ({ mangaTags: { some: { tagId } } })) }
+      : { mangaTags: { some: matchingTags } }
+    const where: Prisma.mangaWhereInput = { ...visible, ...tagFilter }
     const primaryOrder = order_params(order || '', 'manga') as Prisma.mangaOrderByWithRelationInput
     const orderBy = [Object.keys(primaryOrder).length ? primaryOrder : { updateTime: 'desc' as const }]
     if (!primaryOrder.mangaId) orderBy.push({ mangaId: 'desc' })

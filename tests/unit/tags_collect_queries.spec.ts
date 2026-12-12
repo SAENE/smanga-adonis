@@ -108,6 +108,27 @@ test.group('tag and collection queries on migrated SQLite', (group) => {
       await db.history.createMany({
         data: [101, 101, 103].map(chapterId => ({ chapterId, mangaId: mangaIds[0], userId: visibleUser, mediaId: 101 })),
       })
+      const readFixtures = [
+        { mangaIndex: 10, reads: 2 },
+        { mangaIndex: 30, reads: 5 },
+        { mangaIndex: 31, reads: 7 },
+        { mangaIndex: 32, reads: 9 },
+      ]
+      for (const { mangaIndex, reads } of readFixtures) {
+        const chapter = await db.chapter.create({
+          data: {
+            chapterName: 'Read fixture',
+            chapterPath: 'fixture',
+            mangaId: mangaIds[mangaIndex],
+            mediaId: mangaIndex === 30 ? 102 : 101,
+            pathId: mangaIndex === 30 ? 102 : mangaIndex === 32 ? 103 : 101,
+          },
+        })
+        const { chapterId, mangaId, mediaId } = chapter
+        await db.history.createMany({
+          data: Array.from({ length: reads }, () => ({ chapterId, mangaId, mediaId, userId: admin })),
+        })
+      }
       await db.collect.createMany({
         data: [
           { collectType: 'manga', mangaId: mangaIds[0] },
@@ -145,17 +166,48 @@ test.group('tag and collection queries on migrated SQLite', (group) => {
     assert.equal((await tags.tags_manga(context(admin, query))).count, 31)
   })
 
+  test('requires all selected tags in intersection mode before counting and paging', async ({ assert }) => {
+    const query = { match: 'intersection', pageSize: '6', tagIds: '101,102,102' }
+    const first = await tags.tags_manga(context(visibleUser, query))
+    const second = await tags.tags_manga(context(visibleUser, { ...query, page: '2' }))
+    assert.equal(first.count, 10)
+    assert.equal(second.count, 10)
+    assert.lengthOf(first.list, 6)
+    assert.lengthOf(second.list, 4)
+    assert.deepEqual([...first.list, ...second.list].map(row => row.mangaId), mangaIds.slice(10, 20).reverse())
+
+    const hidden = { match: 'intersection', tagIds: '101,103' }
+    assert.equal((await tags.tags_manga(context(visibleUser, hidden))).count, 0)
+    assert.equal((await tags.tags_manga(context(admin, hidden))).count, 1)
+    assert.equal((await tags.tags_manga(context(admin, { ...hidden, tagIds: '102,103' }))).count, 0)
+  })
+
   test('lists over 200 tags with scoped manga counts and keeps unassigned tags', async ({ assert }) => {
     const unpaged = await tags.index(context(visibleUser, { nopage: 'true', page: 1, pageSize: 24 }))
     assert.equal(unpaged.count, 204)
     assert.lengthOf(unpaged.list, 204)
     assert.deepEqual(unpaged.list.slice(0, 3).map(row => [row.tagId, row.mangaCount]), [[101, 30], [102, 10], [104, 0]])
+    assert.notProperty(unpaged.list[0], 'readCount')
     assert.notInclude(unpaged.list.map(row => row.tagId), 103)
     assert.equal((await tags.index(context(admin))).count, 205)
     assert.equal((await tags.index(context(noPermissions))).count, 0)
     const paginated = await tags.index(context(visibleUser, { page: 2, pageSize: 24 }))
     assert.equal(paginated.count, unpaged.count)
     assert.lengthOf(paginated.list, 24)
+  })
+
+  test('totals reading records from the manga visible to the current user', async ({ assert }) => {
+    const query = { includeReadCount: 'true', nopage: 'true' }
+    const reader = await tags.index(context(visibleUser, query))
+    assert.deepEqual(reader.list.slice(0, 3).map(row => [row.tagId, row.readCount]), [[101, 5], [102, 2], [104, 0]])
+    assert.notInclude(reader.list.map(row => row.tagId), 103)
+
+    const administrator = await tags.index(context(admin, query))
+    assert.deepEqual(administrator.list.slice(0, 3).map(row => [row.tagId, row.readCount]), [[101, 10], [102, 2], [103, 5]])
+
+    const paginated = await tags.index(context(visibleUser, { includeReadCount: 'true', page: 2, pageSize: 1 }))
+    assert.equal(paginated.count, reader.count)
+    assert.deepEqual(paginated.list.map(row => [row.tagId, row.readCount]), [[102, 2]])
   })
 
   test('orders collections and returns cover versions independently of collection time', async ({ assert }) => {

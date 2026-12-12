@@ -4769,6 +4769,7 @@ paths:
       description: 无页码或 nopage 为 true 时返回全部可见标签，并按可见漫画数降序排列。
       parameters:
         - { name: nopage, in: query, schema: { type: boolean } }
+        - { name: includeReadCount, in: query, schema: { type: boolean, default: false }, description: 返回各标签关联的可见漫画的阅读记录总数。 }
         - { name: page, in: query, schema: { type: integer, exclusiveMinimum: 0 } }
         - { name: pageSize, in: query, schema: { type: integer, exclusiveMinimum: 0 } }
         - { name: order, in: query, schema: { type: string } }
@@ -5014,6 +5015,10 @@ paths:
         - { name: pageSize, in: query, schema: { type: integer, exclusiveMinimum: 0 } }
         - { name: order, in: query, schema: { type: string } }
         - { name: tagIds, in: query, required: true, schema: {} }
+        - name: match
+          in: query
+          description: union 匹配任一所选标签，intersection 匹配全部所选标签。
+          schema: { type: string, enum: [union, intersection], default: union }
       responses:
         "200":
           description: 请求成功。
@@ -10287,6 +10292,7 @@ components:
         tagName: { type: string }
         tagColor: { type: string }
         mangaCount: { type: integer, description: 当前用户可见且未归档的关联漫画数。 }
+        readCount: { type: integer, description: includeReadCount 为 true 时返回，统计关联的可见漫画的阅读记录总数。 }
         userId: { type: [integer, 'null'] }
         description: { type: [string, 'null'] }
         createTime: { type: string, format: date-time }

@@ -8,6 +8,7 @@ export const listTagValidator = vine.compile(
   vine.object({
     ...paginationFields,
     nopage: vine.boolean().optional(),
+    includeReadCount: vine.boolean().optional(),
   })
 )
 
@@ -51,5 +52,6 @@ export const tagsMangaQueryValidator = vine.compile(
   vine.object({
     ...paginationFields,
     tagIds: vine.any(),
+    match: vine.enum(['union', 'intersection']).optional(),
   })
 )
