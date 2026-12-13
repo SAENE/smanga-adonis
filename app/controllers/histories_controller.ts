@@ -2,10 +2,13 @@ import type { HttpContext } from '@adonisjs/core/http'
 import { Prisma, type PrismaClient } from '@prisma/client'
 import prisma from '#start/prisma'
 import { resolveLibraryFiles } from '#services/library_file_response'
+import { markChaptersRead, type ReadTarget } from '#services/chapter_read_service'
+import type { HttpContextWithUserId } from '#type/http'
 import { get_config } from '#utils/index'
 import {
   listHistoryValidator,
   batchHistoryValidator,
+  batchReadHistoryValidator,
   idParamHistoryValidator,
   chapterParamHistoryValidator,
   mangaParamHistoryValidator,
@@ -208,43 +211,21 @@ export default class HistoriesController {
     return response.json({ code: 200, data })
   }
 
+  private markRead(request: HttpContextWithUserId['request'], target: ReadTarget, ids: number[]) {
+    const { userId, user } = request
+    const mediaIds = user.role === 'admin' || user.mediaPermit === 'all' ? undefined : user.mediaLimit ?? []
+    return markChaptersRead(this.db, userId, target, ids, mediaIds)
+  }
+
+  public async read_batch({ request, response }: HttpContext) {
+    const { target, ids } = await batchReadHistoryValidator.validate(request.all())
+    const data = await this.markRead(request as HttpContextWithUserId['request'], target, ids)
+    return response.json({ code: 200, data })
+  }
+
   public async read_all_chapters({ request, params, response }: HttpContext) {
-    const { userId } = request as any
     const { mangaId } = await mangaParamHistoryValidator.validate(params)
-    const chapters = await prisma.chapter.findMany({ where: { mangaId } })
-
-    for (const chapter of chapters) {
-      await prisma.history.create({
-        data: {
-          manga: { connect: { mangaId: chapter.mangaId } },
-          chapter: { connect: { chapterId: chapter.chapterId } },
-          user: { connect: { userId } },
-          mediaId: chapter.mediaId,
-          chapterName: chapter.chapterName,
-        },
-      })
-
-      await prisma.latest.upsert({
-        where: {
-          chapterId_userId: {
-            chapterId: chapter.chapterId,
-            userId,
-          },
-        },
-        update: {
-          chapterId: chapter.chapterId,
-          finish: 1,
-        },
-        create: {
-          page: 0,
-          finish: 1,
-          mangaId: chapter.mangaId,
-          chapterId: chapter.chapterId,
-          userId,
-        },
-      })
-    }
-
+    await this.markRead(request as HttpContextWithUserId['request'], 'manga', [mangaId])
     return response.json({ code: 200, message: '操作成功', data: null })
   }
 

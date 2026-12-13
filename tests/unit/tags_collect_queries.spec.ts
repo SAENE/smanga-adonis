@@ -8,6 +8,7 @@ import TagsController from '#controllers/tags_controller'
 import CollectsController from '#controllers/collects_controller'
 import HistoriesController from '#controllers/histories_controller'
 import BookmarksController from '#controllers/bookmarks_controller'
+import type { HttpContextWithUserId } from '#type/http'
 
 const migrations = './prisma/sqlite/migrations'
 const indexMigration = '20261208090000_tag_and_collect_indexes'
@@ -321,5 +322,36 @@ test.group('tag and collection queries on migrated SQLite', (group) => {
     assert.deepEqual(await bookmarks.index(context(visibleUser, { ...query, page: 99 })), {
       code: 200, message: '', list: [], count: 2,
     })
+  })
+
+  test('marks selected chapters and entire manga in batches without duplicating history', async ({ assert }) => {
+    const histories = new HistoriesController(db)
+    const mark = (userId: number, mediaLimit: number[], target: string, ids: number[]) => histories.read_batch({
+      request: { userId, user: { role: 'user', mediaLimit }, all: () => ({ target, ids }) },
+      response: { json: (body: unknown) => body },
+    } as unknown as HttpContextWithUserId)
+    const hidden = await db.chapter.findFirstOrThrow({ where: { mangaId: mangaIds[30] } })
+    const first = await mark(visibleUser, [101], 'chapter', [101, 101, 103, hidden.chapterId])
+    assert.deepEqual(first.data, { matchedIds: [101], chapterCount: 1 })
+    const key = { chapterId: 101, userId: visibleUser }
+    const finished = await db.latest.findUniqueOrThrow({ where: { chapterId_userId: key } })
+    assert.equal(finished.finish, 1)
+    assert.equal(finished.page, 2)
+    assert.equal(await db.history.count({ where: key }), 2)
+    assert.equal(await db.latest.count({ where: { userId: visibleUser, chapterId: { in: [102, 103, hidden.chapterId] } } }), 0)
+
+    const mangaId = mangaIds[1]
+    await db.chapter.createMany({ data: Array.from({ length: 101 }, (_, index) => ({
+      mangaId, mediaId: 101, pathId: 101, chapterName: `Batch ${index}`, chapterPath: `batch/${index}`,
+    })) })
+    const whole = await mark(visibleUser, [101], 'manga', [mangaIds[0], mangaId, mangaIds[30]])
+    assert.sameMembers(whole.data.matchedIds, [mangaIds[0], mangaId])
+    assert.equal(whole.data.chapterCount, 103)
+    assert.equal(await db.latest.count({ where: { userId: visibleUser, mangaId, finish: 1 } }), 101)
+    await mark(visibleUser, [101], 'manga', [mangaIds[0], mangaId])
+    assert.equal(await db.history.count({ where: { userId: visibleUser, mangaId } }), 101)
+    assert.deepEqual(await db.latest.findUnique({ where: { chapterId_userId: key } }), finished)
+    assert.deepEqual((await mark(noPermissions, [], 'chapter', [101])).data, { matchedIds: [], chapterCount: 0 })
+    assert.equal(await db.latest.count({ where: { userId: noPermissions, chapterId: 101 } }), 0)
   })
 })

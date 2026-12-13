@@ -2912,6 +2912,41 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "422": { $ref: "#/components/responses/ValidationFailed" }
 
+  /api/history/batch-read:
+    post:
+      operationId: postHistoryBatchRead
+      tags: [ 阅读历史 ]
+      summary: 批量标记漫画或章节为已读
+      description: 使用当前用户的媒体库权限。漫画目标展开为该漫画的可访问章节，已完成的记录保留原时间和进度。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                target: { type: string, enum: [manga, chapter] }
+                ids: { type: array, items: { type: integer, minimum: 1, maximum: 2147483647 }, minItems: 1, maxItems: 100 }
+              required: [ target, ids ]
+      responses:
+        "200":
+          description: 返回命中的目标 ID 和当前已读的章节数，包含请求前已经读完的章节。
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code: { type: integer }
+                  data:
+                    type: object
+                    properties:
+                      matchedIds: { type: array, items: { type: integer } }
+                      chapterCount: { type: integer, minimum: 0 }
+                    required: [ matchedIds, chapterCount ]
+                required: [ code, data ]
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
   /api/read-all-chapters/{mangaId}:
     put:
       operationId: putReadAllChaptersMangaId

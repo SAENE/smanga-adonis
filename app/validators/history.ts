@@ -18,6 +18,10 @@ export const batchHistoryValidator = vine.compile(
   vine.object({ chapterIds: batchIdList().minLength(1).maxLength(100) })
 )
 
+export const batchReadHistoryValidator = vine.compile(
+  vine.object({ target: vine.enum(['manga', 'chapter']), ids: batchIdList().minLength(1).maxLength(100) })
+)
+
 // 列表查询 (分页必填, 原控制器 raw SQL 直接 LIMIT/OFFSET)
 export const listHistoryValidator = vine.compile(
   vine.object({
