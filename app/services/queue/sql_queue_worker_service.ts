@@ -103,10 +103,6 @@ export class SqlQueueWorkerService {
     const effectiveQueues = getEffectiveWorkerQueues(this.workerGroup)
     const consumesP2P = effectiveQueues.includes('p2p')
 
-    console.log(
-      `[queue] worker ${this.workerGroup} started, queues=${effectiveQueues.join(',')}, concurrency=${workerConfig.concurrency}`
-    )
-
     await recoverStalledJobs()
     // 实际消费 p2p 的 worker 启动时对账一次孤儿传输,治愈因重启/清队列而卡死的父任务
     if (consumesP2P) {
@@ -142,6 +138,10 @@ export class SqlQueueWorkerService {
     for (let i = 0; i < workerConfig.concurrency; i++) {
       this.loops.push(this.workLoop())
     }
+
+    console.log(
+      `[queue] worker ${this.workerGroup} started, queues=${effectiveQueues.join(',')}, concurrency=${workerConfig.concurrency}`
+    )
   }
 
   async stop() {

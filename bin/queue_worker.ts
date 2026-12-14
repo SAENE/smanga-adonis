@@ -5,7 +5,6 @@ import {
   getWorkerConfig,
   type QueueWorkerGroup,
 } from '#services/queue/queue_config'
-import { SqlQueueWorkerService } from '#services/queue/sql_queue_worker_service'
 
 function parseWorkerGroup(): QueueWorkerGroup {
   const arg = process.argv.find((item) => item.startsWith('--worker='))
@@ -19,20 +18,28 @@ function sleepForever(reason: string) {
   setInterval(() => undefined, 60 * 60 * 1000)
 }
 
-const appConfig = get_config()
-if (!appConfig?.sql?.deploy) {
-  sleepForever('deploy not completed, Prisma not initialized')
-}
+async function startWorker() {
+  if (!get_config()?.sql?.deploy) {
+    return sleepForever('deploy not completed, Prisma not initialized')
+  }
 
-const workerGroup = parseWorkerGroup()
-const config = getQueueConfig()
-const workerConfig = getWorkerConfig(workerGroup)
+  const workerGroup = parseWorkerGroup()
+  const config = getQueueConfig()
+  const workerConfig = getWorkerConfig(workerGroup)
 
-if (config.worker.mode !== 'external') {
-  sleepForever(`worker mode is ${config.worker.mode}, expected external`)
-} else if (!workerConfig.enabled) {
-  sleepForever(`worker ${workerGroup} disabled`)
-} else {
+  if (config.worker.mode !== 'external') {
+    return sleepForever(`worker mode is ${config.worker.mode}, expected external`)
+  }
+  if (!workerConfig.enabled) {
+    return sleepForever(`worker ${workerGroup} disabled`)
+  }
+
+  const { default: prisma } = await import('#start/prisma')
+  if (!prisma?.queue_job) {
+    return sleepForever(`worker ${workerGroup} cannot start without the Prisma queue_job model`)
+  }
+
+  const { SqlQueueWorkerService } = await import('#services/queue/sql_queue_worker_service')
   const worker = new SqlQueueWorkerService(workerGroup, 'external')
   const shutdown = async () => {
     await worker.stop()
@@ -42,8 +49,10 @@ if (config.worker.mode !== 'external') {
   process.once('SIGTERM', shutdown)
   process.once('SIGINT', shutdown)
 
-  worker.start().catch((error) => {
-    console.error('[queue] worker failed to start', error)
-    process.exit(1)
-  })
+  await worker.start()
 }
+
+startWorker().catch((error) => {
+  console.error('[queue] worker failed to start', error)
+  process.exit(1)
+})
