@@ -172,6 +172,7 @@ const numberFields = {
   maxHeight: [200, 2400, 720],
   quality: [40, 95, 75],
   cacheMaxMB: [1, 1048576, 1024],
+  maxCoverMB: [0, 100, 2],
   concurrency: [1, 32, 2],
   cacheEpoch: [1, Number.MAX_SAFE_INTEGER, 1],
 } as const
@@ -179,7 +180,7 @@ const numberFields = {
 const switchValues = [true, false, 1, 0, '1', '0', 'true', 'false']
 
 function toConfigNumber(value: unknown) {
-  return typeof value === 'string' || typeof value === 'number' ? Number(value) : NaN
+  return typeof value === 'number' || (typeof value === 'string' && value.trim() !== '') ? Number(value) : NaN
 }
 
 function validConfigNumber(value: unknown, bounds: readonly [number, number, number]) {
@@ -198,7 +199,7 @@ export function isCompressionSetting(scope: 'coverCompress' | 'imageCompress', f
   if (scope === 'coverCompress') {
     if (field === 'profile') return isImageProfile(value)
     if (field === 'cacheMaxMB') return validConfigNumber(value, coverCacheBudget)
-    if (field === 'maxWidth' || field === 'maxHeight' || field === 'quality') {
+    if (field === 'maxWidth' || field === 'maxHeight' || field === 'quality' || field === 'maxCoverMB') {
       return validConfigNumber(value, numberFields[field])
     }
   } else {
@@ -233,6 +234,7 @@ export function normalizeCoverCompressionConfig(config?: Record<string, unknown>
     maxWidth: configNumber(config?.maxWidth, numberFields.maxWidth),
     maxHeight: configNumber(config?.maxHeight, numberFields.maxHeight),
     quality: configNumber(config?.quality, numberFields.quality),
+    maxCoverMB: configNumber(config?.maxCoverMB, numberFields.maxCoverMB),
     cacheEnabled: enabledFlag(config?.cacheEnabled),
     cacheMaxMB: configNumber(config?.cacheMaxMB, coverCacheBudget),
     cacheEpoch: configNumber(config?.cacheEpoch, numberFields.cacheEpoch),

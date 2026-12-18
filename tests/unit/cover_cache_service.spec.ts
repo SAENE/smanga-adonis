@@ -1,12 +1,15 @@
 import { buffer } from 'node:stream/consumers'
+import { randomBytes } from 'node:crypto'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from '@japa/runner'
+import type { HttpContext } from '@adonisjs/core/http'
 import sharp from 'sharp'
 import { setTimeout as delay } from 'node:timers/promises'
 import { normalizeCoverCompressionConfig } from '#utils/index'
 import { coverMaintenanceStatus, startCoverMaintenance } from '#services/cover_maintenance_service'
+import { serveCover } from '#controllers/covers_controller'
 import {
   cacheCover,
   cacheMetaImage,
@@ -169,6 +172,104 @@ test.group('cover cache', () => {
         }
       }
     } finally {
+      await fs.rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  test('limits final cover bytes, closes refused files, and allows an explicit force request', async ({ assert }) => {
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'smanga-cover-limit-'))
+    const originalOpen = fs.open
+    try {
+      const limit = 2 * 1024 * 1024
+      const staticFile = path.join(directory, 'large.png')
+      await sharp(randomBytes(1200 * 1400 * 3), { raw: { width: 1200, height: 1400, channels: 3 } })
+        .png().toFile(staticFile)
+      const animatedFile = path.join(directory, 'large.gif')
+      const header = Buffer.from('47494638396101000100800000000000ffffff', 'hex')
+      const frame = Buffer.from('21f90401000000002c00000000010001000002014400', 'hex')
+      const comment = Buffer.alloc(9_000 * 256, 65)
+      for (let offset = 0; offset < comment.length; offset += 256) comment[offset] = 255
+      await fs.writeFile(animatedFile, Buffer.concat([
+        header, frame, frame, Buffer.from([0x21, 0xfe]), comment, Buffer.from([0, 0x3b]),
+      ]))
+      assert.isTrue((await sharp(animatedFile).metadata()).pages! > 1)
+      const staticSize = (await fs.stat(staticFile)).size
+      const animatedSize = (await fs.stat(animatedFile)).size
+      assert.isTrue(staticSize > limit && animatedSize > limit)
+
+      async function requestCover(file: string, config: ReturnType<typeof normalizeCoverCompressionConfig>,
+        { force = false, kind = 'manga', role = 'admin' }: {
+          force?: boolean; kind?: 'manga' | 'chapter' | 'meta'; role?: string
+        } = {}) {
+        let status = 200
+        let image: Buffer | undefined
+        let json: unknown
+        const headers: Record<string, string> = {}
+        const response = {
+          header(key: string, value: string) { headers[key] = value },
+          status(code: number) { status = code; return response },
+          json(value: unknown) { json = value },
+          send(body: Buffer) { image = body },
+          async stream(body: NodeJS.ReadableStream) { image = await buffer(body) },
+        }
+        const context = {
+          request: { user: { role }, qs: () => force ? { force: '1' } : {} },
+          response,
+        } as unknown as HttpContext
+        await serveCover(context, kind, '1', {
+          findCoverRecord: async () => ({
+            mediaId: 1, pathId: 1, stored: file, cloud: false, updateTime: new Date(), archive: null, mangaName: 'Fixture',
+          }),
+          describeCoverSource: async () => ({
+            version: file, sourceHint: file, direct: true, getSource: async () => file,
+          }),
+          currentCoverSettings: () => config,
+        })
+        return { status, headers, image, json }
+      }
+
+      const compressed = normalizeCoverCompressionConfig({ enabled: 1, cacheEnabled: 0 })
+      const disabled = normalizeCoverCompressionConfig({ enabled: 0, cacheEnabled: 0 })
+      const response = await requestCover(staticFile, compressed)
+      assert.equal(response.status, 200)
+      assert.equal(response.headers['Content-Type'], 'image/webp')
+      assert.isTrue(response.image!.length <= limit)
+      assert.equal(response.headers['Content-Length'], String(response.image!.length))
+
+      const handles: Awaited<ReturnType<typeof fs.open>>[] = []
+      fs.open = async (...args: Parameters<typeof fs.open>) => {
+        const handle = await originalOpen(...args)
+        if (args[0] === staticFile || args[0] === animatedFile) handles.push(handle)
+        return handle
+      }
+      const refusals = [
+        { file: staticFile, config: disabled, size: staticSize, kind: 'manga' },
+        { file: staticFile, config: { ...compressed, profile: 'original' as const }, size: staticSize, kind: 'chapter' },
+        { file: staticFile, config: compressed, size: staticSize, kind: 'meta' },
+        { file: animatedFile, config: compressed, size: animatedSize, kind: 'manga' },
+      ] as const
+      for (const { file, config, size, kind } of refusals) {
+        const result = await requestCover(file, config, { kind })
+        assert.equal(result.status, 413)
+        assert.equal(result.headers['X-Cover-Too-Large'], '1')
+        assert.equal(result.headers['X-Cover-Size'], String(size))
+        assert.equal(result.headers['Cache-Control'], 'private, no-cache')
+        assert.deepEqual(result.json, { code: 413, message: '封面图片过大', size, maxBytes: limit })
+        assert.isUndefined(result.image)
+        const forced = await requestCover(file, config, { kind, force: true })
+        assert.equal(forced.status, 200)
+        assert.equal(forced.headers['Content-Length'], String(size))
+        assert.equal(forced.image!.length, size)
+      }
+      assert.isTrue(handles.length >= refusals.length)
+      assert.isTrue(handles.every(handle => handle.fd === -1))
+      const unlimited = await requestCover(animatedFile, { ...compressed, maxCoverMB: 0 })
+      assert.equal(unlimited.status, 200)
+      assert.equal(unlimited.headers['Content-Length'], String(animatedSize))
+      const denied = await requestCover(animatedFile, compressed, { force: true, role: 'user' })
+      assert.equal(denied.status, 403)
+    } finally {
+      fs.open = originalOpen
       await fs.rm(directory, { recursive: true, force: true })
     }
   })

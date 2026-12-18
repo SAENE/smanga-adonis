@@ -48,6 +48,7 @@
     "maxWidth": 480,
     "maxHeight": 720,
     "quality": 75,
+    "maxCoverMB": 2,
     "cacheEnabled": 1,
     "cacheMaxMB": 1024,
     "cacheEpoch": 1

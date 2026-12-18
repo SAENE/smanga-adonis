@@ -1283,28 +1283,34 @@ paths:
         '429': { description: 已有预览正在生成。 }
 
   /api/image/cover/{kind}/{id}:
+    parameters:
+      - { name: kind, in: path, required: true, schema: { type: string, enum: [manga, chapter, meta] } }
+      - name: id
+        in: path
+        required: true
+        description: 对应的漫画、章节或元数据 ID。
+        schema: { $ref: '#/components/schemas/PositiveId' }
+      - name: cacheOnly
+        in: query
+        description: '当 `kind=meta` 时，传入 `1` 可跳过从媒体库读取源图和创建缓存。'
+        schema: { type: integer, enum: [1] }
+      - name: force
+        in: query
+        description: 传入 1 可手动放行单张超过封面传输体积上限的图片。
+        schema: { type: integer, enum: [1] }
     post:
       operationId: getLibraryImageCover
       tags: [图片]
       summary: 获取漫画、章节或元数据封面
       description: 根据类型和 ID 获取对应图片。需要访问图片所属媒体库的权限。
-      parameters:
-        - { name: kind, in: path, required: true, schema: { type: string, enum: [manga, chapter, meta] } }
-        - name: id
-          in: path
-          required: true
-          description: 对应的漫画、章节或元数据 ID。
-          schema: { $ref: '#/components/schemas/PositiveId' }
-        - name: cacheOnly
-          in: query
-          description: '当 `kind=meta` 时，传入 `1` 可跳过从媒体库读取源图和创建缓存。'
-          schema: { type: integer, enum: [1] }
-      responses:
+      responses: &libraryCoverResponses
         '200':
           description: 图片二进制内容，类型取决于源图或缓存格式。
           headers:
             Cache-Control:
               schema: { type: string, example: 'private, no-cache' }
+            Content-Length:
+              schema: { type: integer }
           content:
             image/*:
               schema: { $ref: '#/components/schemas/BinaryFile' }
@@ -1312,7 +1318,32 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/ImageAccessDenied' }
         '404': { $ref: '#/components/responses/ImageNotFound' }
+        '413':
+          description: 最终待发送图片超过配置的封面体积上限，未发送图片内容。
+          headers:
+            X-Cover-Too-Large:
+              schema: { type: integer, enum: [1] }
+            X-Cover-Size:
+              schema: { type: integer }
+            Cache-Control:
+              schema: { type: string, example: 'private, no-cache' }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, message, size, maxBytes]
+                properties:
+                  code: { type: integer, enum: [413] }
+                  message: { type: string }
+                  size: { type: integer }
+                  maxBytes: { type: integer }
         '503': { $ref: '#/components/responses/ImageUnavailable' }
+    get:
+      operationId: getLibraryImageCoverById
+      tags: [图片]
+      summary: 获取漫画、章节或元数据封面
+      description: 根据类型和 ID 获取对应图片。需要访问图片所属媒体库的权限。
+      responses: *libraryCoverResponses
 
   /api/image/upload:
     post:
@@ -10286,6 +10317,7 @@ components:
         maxWidth: { type: integer, minimum: 160, maximum: 1600 }
         maxHeight: { type: integer, minimum: 200, maximum: 2400 }
         quality: { type: integer, minimum: 40, maximum: 95 }
+        maxCoverMB: { type: integer, minimum: 0, maximum: 100, default: 2, description: '单张封面传输体积上限（MB），0 表示不限制。' }
         cacheEpoch: { type: integer, minimum: 1 }
     CoverPreview:
       type: object

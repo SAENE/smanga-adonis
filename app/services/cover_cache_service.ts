@@ -55,11 +55,22 @@ export function coverCacheFile(
 
 const sourceVersionHash = (version: string) => createHash('sha256').update(version).digest('hex').slice(0, 12)
 
-async function openFile(file: string) {
+export class CoverTooLargeError extends Error {
+  constructor(readonly size: number, readonly maxBytes: number) {
+    super('封面图片过大')
+  }
+}
+
+export function checkCoverSize(size: number, maxBytes: number) {
+  if (maxBytes > 0 && size > maxBytes) throw new CoverTooLargeError(size, maxBytes)
+}
+
+async function openFile(file: string, maxBytes = 0) {
   const handle = await fs.open(file, 'r')
   try {
     const stat = await handle.stat()
     if (!stat.isFile() || stat.size === 0) throw Object.assign(new Error('图片不可读'), { code: 'ENOENT' })
+    checkCoverSize(stat.size, maxBytes)
     return { handle, stat }
   } catch (error) {
     await handle.close()
@@ -67,19 +78,19 @@ async function openFile(file: string) {
   }
 }
 
-export async function openCoverFile(file: string) {
-  const { handle } = await openFile(file)
-  return handle.createReadStream()
+export async function openCoverFile(file: string, maxBytes = 0) {
+  const { handle, stat } = await openFile(file, maxBytes)
+  return Object.assign(handle.createReadStream({ start: 0, end: stat.size - 1 }), { size: stat.size })
 }
 
-export async function openCachedCover(file: string) {
+export async function openCachedCover(file: string, maxBytes = 0) {
   try {
-    const { handle, stat } = await openFile(file)
+    const { handle, stat } = await openFile(file, maxBytes)
     if (Date.now() - stat.mtimeMs > 15 * 60_000) {
       const now = new Date()
       await handle.utimes(now, now).catch(() => {})
     }
-    return handle.createReadStream()
+    return Object.assign(handle.createReadStream({ start: 0, end: stat.size - 1 }), { size: stat.size })
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
     return null
@@ -253,11 +264,14 @@ export async function resolveCoverImage(request: CoverRequest): Promise<CoverRes
   return result
 }
 
-export async function openCoverImage(result: CoverResult, sourceHint = '') {
-  if ('bytes' in result) return { body: result.bytes, mime: 'image/webp' }
-  if (!result.original) return { body: await openCoverFile(result.file), mime: 'image/webp', stale: result.stale }
+export async function openCoverImage(result: CoverResult, sourceHint = '', maxBytes = 0) {
+  if ('bytes' in result) {
+    checkCoverSize(result.bytes.length, maxBytes)
+    return { body: result.bytes, mime: 'image/webp' }
+  }
+  if (!result.original) return { body: await openCoverFile(result.file, maxBytes), mime: 'image/webp', stale: result.stale }
 
-  const { handle } = await openFile(result.file)
+  const { handle, stat } = await openFile(result.file, maxBytes)
   const signature = Buffer.alloc(16)
   try {
     await handle.read(signature, 0, signature.length, 0)
@@ -266,13 +280,13 @@ export async function openCoverImage(result: CoverResult, sourceHint = '') {
     throw error
   }
   return {
-    body: handle.createReadStream({ start: 0 }),
+    body: Object.assign(handle.createReadStream({ start: 0, end: stat.size - 1 }), { size: stat.size }),
     mime: readerImageContentType(sourceHint || result.file, signature),
     stale: result.stale,
   }
 }
 
-async function legacyCache(file: string, getSource: () => Promise<string>, toWebp: boolean) {
+async function legacyCache(file: string, getSource: () => Promise<string>, toWebp: boolean, maxBytes = 0) {
   let job = copyPending.get(file)
   if (!job) {
     const generation = cacheGeneration
@@ -294,7 +308,7 @@ async function legacyCache(file: string, getSource: () => Promise<string>, toWeb
     copyPending.set(file, job)
   }
   await job
-  const stream = await openCoverFile(file)
+  const stream = await openCoverFile(file, maxBytes)
   // Production metadata uses the same disk budget; legacy consumers can use arbitrary paths.
   if (file.startsWith(coverCacheDirectory() + path.sep)) {
     scheduleCleanup(normalizeCoverCompressionConfig(get_config().coverCompress).cacheMaxMB * 1024 * 1024)
@@ -303,7 +317,8 @@ async function legacyCache(file: string, getSource: () => Promise<string>, toWeb
 }
 
 export const cacheCover = (file: string, getSource: () => Promise<string>) => legacyCache(file, getSource, true)
-export const cacheMetaImage = (file: string, getSource: () => Promise<string>) => legacyCache(file, getSource, false)
+export const cacheMetaImage = (file: string, getSource: () => Promise<string>, maxBytes = 0) =>
+  legacyCache(file, getSource, false, maxBytes)
 
 async function listCacheFiles(directory: string) {
   const files: string[] = []

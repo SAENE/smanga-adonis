@@ -102,6 +102,7 @@ router.any('/image', [ImagesController, 'index'])
 router.post('/image/upload', [ImagesController, 'upload'])
 router.post('/image/cover-preview', [CoverAdminController, 'preview'])
 router.post('/image/cover/:kind/:id', [() => import('#controllers/covers_controller'), 'show'])
+router.get('/image/cover/:kind/:id', [() => import('#controllers/covers_controller'), 'show'])
 
 // 部署
 router.get('/deploy/status', [DeploysController, 'status'])
