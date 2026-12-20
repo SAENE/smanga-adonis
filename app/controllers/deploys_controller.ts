@@ -11,6 +11,7 @@ import {
   importLegacyScanHistory,
 } from '#services/migration/legacy_scan_backup_service'
 const rootDir = process.cwd()
+const windowsSqlite = process.platform === 'win32' && process.env.SMANGA_WINDOWS_SQLITE === '1'
 /**
  * 服务端部署初始化程序
  * 主要是为了支持多数据库
@@ -41,6 +42,7 @@ export default class DeploysController {
 
   public async database_check({ request, response }: HttpContext) {
     if (!(await this.checkAdmin(request, response))) return
+    if (windowsSqlite) return response.json({ code: 200, message: '连接成功', data: true })
 
     const config = get_config()
     const { client } = config.sql
@@ -77,11 +79,14 @@ export default class DeploysController {
    */
   public async status({ response }: HttpContext) {
     const config = get_config()
+    const sql = config.sql
     return response.json({
       code: 200,
       message: '',
       data: {
-        sql: config.sql || null,
+        sql: windowsSqlite || sql?.managed === true
+          ? { client: sql.client, deploy: sql.deploy, managed: true }
+          : sql || null,
       },
     })
   }
@@ -94,6 +99,13 @@ export default class DeploysController {
    */
   public async testConnection({ request, response }: HttpContext) {
     const config = get_config()
+
+    if (windowsSqlite) {
+      return response.status(400).json({ code: 400, message: '数据库由 Windows 安装包管理' })
+    }
+    if (config.sql?.managed === true) {
+      return response.status(400).json({ code: 400, message: '数据库由飞牛套件管理' })
+    }
 
     // 已部署则拒绝
     if (config.sql?.deploy) {
@@ -168,6 +180,16 @@ export default class DeploysController {
    */
   public async init({ request, response }: HttpContext) {
     const config = get_config()
+
+    if (windowsSqlite) {
+      return response.status(400).json({
+        code: 400,
+        message: '数据库由 Windows 安装包管理，请直接创建管理员',
+      })
+    }
+    if (config.sql?.managed === true) {
+      return response.status(400).json({ code: 400, message: '数据库由飞牛套件管理，请直接创建管理员' })
+    }
 
     if (config.sql?.deploy) {
       return response.status(400).json({

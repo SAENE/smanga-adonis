@@ -292,8 +292,8 @@ async function check_config_ver() {
     set_config(config)
   }
 
-  if (config?.serverKey === undefined) {
-    console.log('配置文件不存在serverKey字段，使用默认值')
+  if (typeof config.serverKey !== 'string' || !config.serverKey.trim()) {
+    console.log('配置文件缺少有效的 serverKey，生成新的服务标识')
     config.serverKey = uuidv4()
     set_config(config)
   }
